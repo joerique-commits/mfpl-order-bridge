@@ -9562,10 +9562,11 @@ LINKS.filter(k => k.kind === 'manual').forEach(applyLink);
 // 4 · sales' PO requests, then automatic linking to PO lines that arrived after the request
 const REQ_COPY = ['clientConf','qcReport','qcTicksBy','factoryOverPo','committedDeadline','committedRule','detail','clarifications','productionDeadline','productionDeadlineSetBy','productionDeadlineSetAt','factoryDateSource','deadlineNeg','deadlineNegHistory','deadlineHistory'];
 const emptyOps = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some(x => x && String(x).trim()));
+const emptyDeep = v => v == null || (typeof v === 'string' ? !v.trim() : Array.isArray(v) ? v.every(emptyDeep) : typeof v === 'object' ? Object.values(v).every(emptyDeep) : false);
 function dropFromOrders(r){ const i = ORDERS.indexOf(r); if (i >= 0) ORDERS.splice(i, 1); const L = LINES_BY_SO[r.so] || []; const j = L.indexOf(r); if (j >= 0) L.splice(j, 1); }
 function linkReq(r, o, how){
   const copied = [];
-  REQ_COPY.forEach(k => { if (!emptyOps(r[k]) && emptyOps(o[k])){ o[k] = JSON.parse(JSON.stringify(r[k])); copied.push(k); } });
+  REQ_COPY.forEach(k => { if (!emptyOps(r[k]) && emptyDeep(o[k])){ o[k] = JSON.parse(JSON.stringify(r[k])); copied.push(k); } });
   o.requestId = r.id; o.linkedFrom = { request:r.id, how, at:nowIso(), by: how === 'auto' ? 'Automatic (PO Summary refresh)' : actingUserName(), requestedBy:r.addedBy || r.submittedBy || '' };
   if (how === 'auto') SRC_AUTO.push({ r, o });
   Object.assign(r, { prevLifecycle:r.lifecycle, lifecycle:'linked', linkedTo:o.id, linkedPo:o.po, linkedHow:how, linkedAt:nowIso(), linkedBy:o.linkedFrom.by, copied, suggest:null, notFound:false });
@@ -14213,6 +14214,7 @@ function stoneSelectHtml(o, canEdit){
 // Online fix 21 Oct: registered as the base of the committed-date wrapper above instead of replacing it.
 window.__obRodBase = function(orderId){
   const o = ORDERS.find(x=>x.id===orderId);
+  if (!o){ state.openOrderId = null; state.xGoneMsg = 'That line isn’t here any more — it was linked to a PO line, withdrawn or removed. Showing the list.'; return renderOrdersList(); }
   ensureDetailShape(o);
   const editableSection = canEditSection('confirmations', state.role);
   const canEditDetail = ['sales','admin'].includes(state.role) && o.lifecycle==='draft' && editableSection;
@@ -16878,7 +16880,10 @@ const UZ = (() => {
       const now = Date.now(); clicks = clicks.filter(c => now - c.at < 1000 && c.sig === sig); clicks.push({ sig, at:now });
       if (clicks.length === 3) pg(dd(), cur).r++;
     }, true);
-    addEventListener('error', e => { if (off() || !cur) return; const d = dd(), t = 'App error: ' + String(e.message || '').slice(0, 120); pg(d, cur).e++; d.em[cur + '|' + t] = (d.em[cur + '|' + t] || 0) + 1; });
+    // 30 Nov: where it happened — the first frame of the stack (function, line:col), so it can be traced
+    const errAt = e => { try { const fr = String(e.error && e.error.stack || '').split('\n').slice(1).map(x => x.trim()).find(x => /^at /.test(x)) || '';
+      const m = fr.match(/^at (?:(\S+) \()?.*?:(\d+):(\d+)\)?$/); return m ? ' — at ' + (m[1] || 'anonymous') + ' (line ' + m[2] + ':' + m[3] + ')' : (e.lineno ? ' — at line ' + e.lineno + ':' + e.colno : ''); } catch(x){ return ''; } };
+    addEventListener('error', e => { if (off() || !cur) return; const d = dd(), t = 'App error: ' + String(e.message || '').slice(0, 120) + errAt(e); pg(d, cur).e++; d.em[cur + '|' + t] = (d.em[cur + '|' + t] || 0) + 1; });
     new MutationObserver(errSoon).observe(document.body, { childList:true, subtree:true });
     setInterval(tick, 1000); setInterval(merge, MERGE); setInterval(() => send(false), SEND);
     document.addEventListener('visibilitychange', () => { if (document.hidden){ merge(); send(true); } });
@@ -18676,6 +18681,8 @@ extraWiring.push(function(){
 ACT_LABELS.linkedHow = 'Linked from'; ACT_LABELS.linkedBy = 'Linked by';
 window.xJcLinkCell = xJcLinkCell;
 window.__xjl = { open:xJlOpen, confirm:xJlConfirm, st:XJL, rows:xJlRows };
+// 30 Nov: one-time note when a line page was opened for a line that no longer exists (see __obRodBase guard)
+renderOrdersList = (function(o){ return function(){ var h = o.apply(this, arguments); if (!state.xGoneMsg) return h; var m = state.xGoneMsg; state.xGoneMsg = ''; return '<div class="part-po-note" style="margin-bottom:10px;">' + xe(m) + '</div>' + h; }; })(renderOrdersList);
 
 if (!routePublic() && state.currentUser) renderAll();
 })();
