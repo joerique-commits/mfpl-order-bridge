@@ -1115,7 +1115,7 @@ function loginScreen(err, email){
     if (!e || !p) return loginScreen('Enter both email and password.', e);
     btn.disabled = true; btn.textContent = 'Signing in…'; em.disabled = pw.disabled = true;
     try { await OB.login(e, p); }
-    catch(x){ loginScreen(x.status === 401 ? 'Incorrect email or password.' : 'Could not sign in — check your connection and try again.', e); }
+    catch(x){ loginScreen(x.status === 401 ? 'Incorrect email or password.' : x.status === 429 ? x.message : 'Could not sign in — check your connection and try again.', e); }
   };
   btn.onclick = go;
   [em, pw].forEach(function(inp){ inp.addEventListener('keydown', function(ev){ if (ev.key === 'Enter' && !btn.disabled) go(); }); });
@@ -5407,7 +5407,7 @@ function wireLoginEvents(){
     } catch (err) {
       state.loginLoading = false;
       state.loginPassword = '';
-      state.loginError = (err && err.status === 401) ? 'Incorrect email or password.' : 'Could not sign in — check your connection and try again.';
+      state.loginError = (err && err.status === 401) ? 'Incorrect email or password.' : (err && err.status === 429) ? err.message : 'Could not sign in — check your connection and try again.';
       renderLoginScreen();
     }
   };

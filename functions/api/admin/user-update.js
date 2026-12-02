@@ -2,6 +2,7 @@
 //   { uid, action:'deactivate' }            account can't sign in; its open sessions stop working at once
 //   { uid, action:'activate' }              undo the above
 //   { uid, action:'reset', password }       admin sets a new password (8+ characters) for someone who forgot theirs
+//                                           (also lifts a failed-login lockout - see _lib/login-guard.js)
 //   { uid, action:'edit', name, email, role, title }   (3 Nov) change name / sign-in email / user type / title.
 //       A changed name is kept in prevNames so the page still knows older records typed with the old name are this
 //       person's. A changed email moves the sign-in lookup. Every edit is kept in user.edits (who, when, old → new).
@@ -14,6 +15,7 @@ import { hashPassword } from '../../_lib/crypto.js';
 import { getJSON, putJSON, deleteKey, safeKeyPart } from '../../_lib/kv.js';
 import { userRecordNames } from '../../_lib/store.js';
 import { json, errorJson, readJsonBody, bearerToken } from '../../_lib/http.js';
+import { clearFailures } from '../../_lib/login-guard.js';
 
 async function activeAdmins() {
   const names = await userRecordNames(AUTH, []);
@@ -70,5 +72,7 @@ export async function onRequestPost({ request }) {
     return json({ user: { uid: user.uid, email: user.email, name: user.name, role: user.role, title: user.title || null, active: user.active !== false, prevNames: user.prevNames || [] } });
   } else return errorJson('Unknown action', 400);
   await putJSON(AUTH, `user:${user.uid}`, user);
+  // Re-activating or resetting a password also lifts a failed-login lockout at once.
+  if (b.action === 'activate' || b.action === 'reset') await clearFailures(AUTH, user.email);
   return json({ user: { uid: user.uid, email: user.email, name: user.name, role: user.role, title: user.title || null, active: user.active !== false } });
 }
