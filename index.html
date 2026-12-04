@@ -16363,7 +16363,7 @@ extraWiring.push(() => {
   });
   const bc = q('[data-x-rq-cancel]'); if (bc) bc.addEventListener('click', () => { const r = CORR.find(x => x.id === bc.dataset.xRqCancel); if (r && r.status === 'requested'){ r.status = 'withdrawn'; r.closedAt = nowIso(); renderAll(); } });
   const decide = (accept) => () => {
-    const btn = q(accept ? '[data-x-op-accept]' : '[data-x-op-reject]'); const r = CORR.find(x => x.id === btn.dataset[accept ? 'xOpAccept' : 'xOpReject']); const o = r && ORDER_BY_ID[r.orderId];
+    const btn = q(accept ? '[data-x-op-accept]' : '[data-x-op-reject]'); const r = CORR.find(x => x.id === btn.dataset[accept ? 'xOpAccept' : 'xOpReject']); const o = r && (ORDER_BY_ID[r.orderId] || ORDERS.find(x => x.id === r.orderId));
     if (!r || !o || r.status !== 'requested' || state.role !== 'admin') return;
     const reason = (q('#x_op_reason') || {}).value.trim(); const L = xLocks(o);
     if (!accept){ if (!reason) return msg('x_op_msg', 'Give the reason for rejecting.'); r.status = 'rejected'; r.decision = Object.assign({ reason }, meStamp()); renderAll(); return; }
@@ -16374,7 +16374,7 @@ extraWiring.push(() => {
   const ba = q('[data-x-op-accept]'); if (ba) ba.addEventListener('click', decide(true));
   const brj = q('[data-x-op-reject]'); if (brj) brj.addEventListener('click', decide(false));
   const bs = q('[data-x-rv-save]'); if (bs) bs.addEventListener('click', () => {
-    const r = CORR.find(x => x.id === bs.dataset.xRvSave); const o = r && ORDER_BY_ID[r.orderId]; if (!r || !o || r.status !== 'opened') return;
+    const r = CORR.find(x => x.id === bs.dataset.xRvSave); const o = r && (ORDER_BY_ID[r.orderId] || ORDERS.find(x => x.id === r.orderId)); if (!r || !o || r.status !== 'opened') return;
     const L = xLocks(o), now = specOf(o), after = {}, changed = [], blocked = [];
     RF_KEYS.forEach(k => { if (!r.opened.includes(k)) { setSpec(o, k, r.before[k]); return; }
       if (JSON.stringify(now[k]) === JSON.stringify(r.before[k])) return;
@@ -16394,11 +16394,11 @@ extraWiring.push(() => {
     if (blocked.length) r.notSaved = blocked;
     renderAll();
   });
-  const bx = q('[data-x-rv-cancel]'); if (bx) bx.addEventListener('click', () => { const r = CORR.find(x => x.id === bx.dataset.xRvCancel); const o = r && ORDER_BY_ID[r.orderId]; if (!r || !o || r.status !== 'opened') return;
+  const bx = q('[data-x-rv-cancel]'); if (bx) bx.addEventListener('click', () => { const r = CORR.find(x => x.id === bx.dataset.xRvCancel); const o = r && (ORDER_BY_ID[r.orderId] || ORDERS.find(x => x.id === r.orderId)); if (!r || !o || r.status !== 'opened') return;
     RF_KEYS.forEach(k => setSpec(o, k, r.before[k])); r.status = 'cancelled'; r.closedAt = nowIso(); renderAll(); });
   const bk = q('[data-x-ack]'); if (bk) bk.addEventListener('click', () => { const [id, who] = bk.dataset.xAck.split('|'); const r = CORR.find(x => x.id === id); if (!r || r.status !== 'saved' || state.role !== who) return;
     r.acks[who] = Object.assign({ note:(q('#x_ack_note') || {}).value || '' }, meStamp()); if (r.acks.production && r.acks.supply){ r.status = 'done'; r.closedAt = nowIso(); } renderAll(); });
-  const bu = q('[data-x-unsubmit]'); if (bu) bu.addEventListener('click', () => { const o = ORDER_BY_ID[bu.dataset.xUnsubmit]; const reason = (q('#x_unsub_reason') || {}).value.trim();
+  const bu = q('[data-x-unsubmit]'); if (bu) bu.addEventListener('click', () => { const o = ORDER_BY_ID[bu.dataset.xUnsubmit] || ORDERS.find(x => x.id === bu.dataset.xUnsubmit); const reason = (q('#x_unsub_reason') || {}).value.trim();
     if (!o || o.lifecycle !== 'submitted' || state.role !== 'admin') return; if (!reason) return msg('x_unsub_msg', 'Give a reason.');
     o.lifecycle = 'draft'; CORR.unshift(Object.assign({ id:corrId('UD'), kind:'unsubmit', orderId:o.id, so:o.so, sku:o.sku, article:o.article, customer:o.customer, reason, status:'done' }, meStamp())); renderAll(); });
 });
