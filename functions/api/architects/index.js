@@ -7,6 +7,8 @@
 // GET  /api/architects                      any signed-in user. Full bank account and PAN for accounts, admin and the
 //                                            person who entered the current bank details; everyone else sees the last 4.
 // POST /api/architects { action:'save', arch }   sales, accounts, admin. New or changed bank details / PAN → unverified.
+//                                                 Only name and mobile are required (4 Dec 2026, JK): commissions paid
+//                                                 "Verified" (cash) need no bank details; Bank lines are checked on the page.
 //                                                 Bank fields left out (or masked) keep the stored values.
 // POST /api/architects { action:'verify', id, sig }  accounts, admin. sig = the bankSig the verifier was shown, so a
 //                                                 change made in between can't be verified unseen.
@@ -60,6 +62,7 @@ export async function onRequestPost({ request }) {
     if (!VERIFY_ROLES.includes(me.role)) return errorJson('Only accounts or admin can verify bank details', 403);
     const a = await getJSON(APP_DATA, key(body.id)).catch(() => null);
     if (!a) return errorJson('Not found', 404);
+    if (!a.acct) return errorJson('No bank details are saved for this person, so there is nothing to verify.', 400);
     if (sigHash(bankSig(a)) !== body.sig) return errorJson('The bank details changed since you opened them. Reload and check again.', 409);
     if (a.bankByUid && a.bankByUid === me.uid && me.role !== 'admin') return errorJson('Someone other than the person who entered the bank details must verify them', 403);
     a.verified = { by:who, uid:me.uid, at:now, sig:body.sig };
@@ -74,35 +77,41 @@ export async function onRequestPost({ request }) {
   const old = isNew ? null : await getJSON(APP_DATA, key(x.id)).catch(() => null);
   if (!isNew && !old) return errorJson('Not found', 404);
   const a = old ? JSON.parse(JSON.stringify(old)) : { id:'AR-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase(), createdAt:now, createdBy:who, createdByUid:me.uid, log:[] };
-  a.name = clean(x.name); a.kind = ['architect', 'designer', 'middleman', 'other'].includes(x.kind) ? x.kind : 'architect';
+  a.name = clean(x.name); a.kind = x.kind === 'designer' ? 'architect' : ['architect', 'middleman', 'other'].includes(x.kind) ? x.kind : 'architect';   // Architect/ Designer, Referrer (middleman), Other
   a.firm = clean(x.firm); a.mobile = String(x.mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
   a.address = clean(x.address); a.state = clean(x.state); a.gstin = up(x.gstin);
   const errs = [];
   if (a.name.length < 3) errs.push('name');
   if (!RE.mobile.test(a.mobile)) errs.push('mobile (10 digits)');
-  if (a.address.length < 8) errs.push('address');
-  if (a.state.length < 2) errs.push('state');
+  if (a.address && a.address.length < 8) errs.push('address (or leave it blank)');
   if (a.gstin && !RE.gstin.test(a.gstin)) errs.push('GSTIN (15 characters)');
   // bank fields: a masked or empty value keeps what is stored
   const keepOr = (v, k) => { const s = up(v); return !s || s.includes('•') ? (old ? old[k] : '') : s; };
   const nb = { acct:keepOr(x.acct, 'acct'), ifsc:keepOr(x.ifsc, 'ifsc'), pan:keepOr(x.pan, 'pan'), bankName:clean(x.bankName) || (old ? old.bankName : ''), branch:clean(x.branch) || (old ? old.branch : '') };
   if (x.acct && !String(x.acct).includes('•') && up(x.acct) !== up(x.acct2)) errs.push('bank account numbers don’t match');
-  if (!RE.acct.test(nb.acct)) errs.push('bank account (9–18 digits)');
-  if (!RE.ifsc.test(nb.ifsc)) errs.push('IFSC (11 characters, 5th is 0)');
-  if (!RE.pan.test(nb.pan)) errs.push('PAN (e.g. ABCDE1234F)');
-  if (nb.bankName.length < 3) errs.push('bank name');
-  if (nb.branch.length < 2) errs.push('branch');
+  // bank details are optional, but all or nothing: account, IFSC, bank name and branch together
+  if (nb.acct || nb.ifsc || nb.bankName || nb.branch) {
+    if (!RE.acct.test(nb.acct)) errs.push('bank account (9–18 digits)');
+    if (!RE.ifsc.test(nb.ifsc)) errs.push('IFSC (11 characters, 5th is 0)');
+    if (nb.bankName.length < 3) errs.push('bank name');
+    if (nb.branch.length < 2) errs.push('branch');
+  }
+  if (!nb.pan && a.gstin && RE.gstin.test(a.gstin)) nb.pan = a.gstin.slice(2, 12);   // the PAN is inside the GSTIN
+  if (nb.pan && !RE.pan.test(nb.pan)) errs.push('PAN (e.g. ABCDE1234F)');
   if (errs.length) return errorJson('Check: ' + errs.join(', '), 400);
   if (a.gstin && a.gstin.slice(2, 12) !== nb.pan) return errorJson('The GSTIN doesn’t contain this PAN', 400);
   // the same PAN or account on another record is almost always a duplicate (or a wrong number)
   const { ix, recs } = await loadAll();
-  const dup = recs.find(r => r.id !== a.id && (r.pan === nb.pan || r.acct === nb.acct));
+  const dup = recs.find(r => r.id !== a.id && ((nb.pan && r.pan === nb.pan) || (nb.acct && r.acct === nb.acct)));
   if (dup) return errorJson(`This PAN or bank account is already saved for ${dup.name}. Pick them from the list instead.`, 409);
   const bankChanged = !old || bankSig(old) !== bankSig(nb);
   Object.assign(a, nb);
-  if (bankChanged) {
+  if (bankChanged && !nb.acct) {
+    a.verified = null;
+    a.log.push({ at:now, by:who, text:old ? 'PAN changed' : 'Added (no bank details)' });
+  } else if (bankChanged) {
     a.verified = null; a.bankAt = now; a.bankBy = who; a.bankByUid = me.uid;
-    a.log.push({ at:now, by:who, text:old ? `Bank details / PAN changed (account ${last4(old.acct)} → ${last4(nb.acct)}, IFSC ${old.ifsc} → ${nb.ifsc}) — to verify` : `Added (account ${last4(nb.acct)}, IFSC ${nb.ifsc}) — to verify` });
+    a.log.push({ at:now, by:who, text:old && old.acct ? `Bank details / PAN changed (account ${last4(old.acct)} → ${last4(nb.acct)}, IFSC ${old.ifsc} → ${nb.ifsc}) — to verify` : `${old ? 'Bank details added' : 'Added'} (account ${last4(nb.acct)}, IFSC ${nb.ifsc}) — to verify` });
   } else a.log.push({ at:now, by:who, text:'Contact details updated' });
   a.updatedAt = now; a.updatedBy = who; a.log = a.log.slice(-60);
   await putJSON(APP_DATA, key(a.id), a);
