@@ -1714,6 +1714,14 @@ function vstDate(s){
   return null;
 }
 
+// Stock Summary: only quantities at location "Normal" count as stock in hand (7 Dec 2026).
+// A Stock Summary without the Location column is not used at all (it would overstate stock).
+function isNormalLoc(v){ return v !== null && v !== undefined && String(v).trim().replace(/\s+/g, ' ').toUpperCase() === 'NORMAL'; }
+function stockRows(df){
+  if (!has(df, 'Location')) return frame(df.cols, []);
+  return frame(df.cols, df.rows.filter(function(r){ return G(df, r, 'Site') !== null && G(df, r, 'Article') !== null && isNormalLoc(G(df, r, 'Location')); }));
+}
+
 // ---------------------------------------------------------------- scan + classify
 var SIG = [
   ['po_summary',  ['PO Number', 'Article Code', 'Store SO Number']],
@@ -1747,7 +1755,7 @@ function build(files, opts){
     if (typ === 'unknown'){ var os = openSosFrame(wb, d1904); if (os && os.rows.length && os.cols.length <= 4){ df = os; typ = 'open_sos'; } }
     if (typ === 'unknown'){ var rv = narrowFrame(wb, d1904, ['Cancelled SO', 'New SO']); if (rv && rv.rows.length){ df = rv; typ = 'so_remap'; } }
     if (typ === 'unknown'){ var dr = narrowFrame(wb, d1904, ['Drop SO']); if (dr && dr.rows.length){ df = dr; typ = 'so_drop'; } }
-    if (typ === 'stock') df = frame(df.cols, df.rows.filter(function(r){ return G(df, r, 'Site') !== null && G(df, r, 'Article') !== null; }));
+    if (typ === 'stock') df = stockRows(df);
     found.push({ file:f.name, type:typ, rows:df.rows.length, sheet:sheet, df:df, wb:wb, d1904:d1904 });
   });
   var by = {}; Object.keys(LABEL).forEach(function(t){ by[t] = found.filter(function(x){ return x.type === t && x.rows > 0; }); });
@@ -1979,7 +1987,7 @@ function build(files, opts){
     dashboard:{ status:'partial', label:'Partly real', note:'Order lines come from PO Summary (' + orders.length + ' lines). Job-card, fabric and last-mile tiles start at zero.' },
     confirmations:{ status:'partial', label:'Real', note: soLines.length ? ('SOs from Daily PI Revenue (' + sel.length + ' selectable); POs from PO Summary; the SKUs on each SO from SO Article Breakup, matched to PO lines to show what is still to raise.')
       : ('SOs from Daily PI Revenue (' + sel.length + ' selectable); POs and articles from PO Summary. An SO with no PO shows no articles - Daily PI Revenue only has the article count.') },
-    stockblock:{ status:'partial', label:'Real stock', note:'Stock in hand from the Stock Summary files (' + whText + ', MAGARI Standard Furniture only). Requests and blocks are entered here.' },
+    stockblock:{ status:'partial', label:'Real stock', note:'Stock in hand from the Stock Summary files (' + whText + ', MAGARI Standard Furniture only, location Normal only). Requests and blocks are entered here.' },
     sorevision:{ status:'partial', label:'Real values', note:'SO, customer and value from Daily PI Revenue; PO(s) from PO Summary. Advance collected is not in this folder.' },
     deadlines:{ status:'partial', label:'Structure only', note:'SO > PO > SKU from real data. No file carries committed or production dates.' },
     fabric:{ status:'partial', label:'Real POs', note:'PO and article pickers come from PO Summary. Tags from the earlier Upholstery Tag Station (15 Sep – 31 Oct) were brought in on 2 Nov 2026; new tags are created here.' },
@@ -2104,10 +2112,12 @@ function classify(name, wb){
   if (typ === 'unknown'){ var os = openSosFrame(wb, d1904); if (os && os.rows.length && os.cols.length <= 4){ df = os; typ = 'open_sos'; } }
   if (typ === 'unknown'){ var rv = narrowFrame(wb, d1904, ['Cancelled SO', 'New SO']); if (rv && rv.rows.length){ df = rv; typ = 'so_remap'; } }
   if (typ === 'unknown'){ var dr = narrowFrame(wb, d1904, ['Drop SO']); if (dr && dr.rows.length){ df = dr; typ = 'so_drop'; } }
-  if (typ === 'stock') df = frame(df.cols, df.rows.filter(function(r){ return G(df, r, 'Site') !== null && G(df, r, 'Article') !== null; }));
+  var stockNoLoc = typ === 'stock' && !has(df, 'Location'), stockWhs = [];
+  if (typ === 'stock'){ stockWhs = uniqSorted(df.rows.filter(function(r){ return G(df, r, 'Site') !== null && G(df, r, 'Article') !== null; }).map(function(r){ return city(G(df, r, 'Site Name')) || code(G(df, r, 'Site')); })); df = stockRows(df); }
   var named = ['InvoicedOS', 'PI_Datasheet', 'Standard_Upholstery', 'Standard_Finishes', 'Standard_Stone'].filter(function(sn){ return wb.SheetNames.indexOf(sn) >= 0; });
   var slot = null, label = LABEL[typ];
-  if (typ === 'stock'){ var whs = uniqSorted(df.rows.map(function(r){ return city(G(df, r, 'Site Name')) || code(G(df, r, 'Site')); })); slot = 'stock|' + whs.join(','); label = 'Stock Summary ' + whs.join(', '); }
+  if (stockNoLoc){ slot = null; label = 'Stock Summary ' + stockWhs.join(', ') + ' without the Location column - not used. Export it "based on Location" so only the Normal location is counted.'; }
+  else if (typ === 'stock'){ slot = 'stock|' + stockWhs.join(','); label = 'Stock Summary ' + stockWhs.join(', ') + ' (Normal location only)'; }
   else if (typ !== 'unknown' && df.rows.length) slot = typ;
   else if (named.length){ slot = 'sheets|' + named.join(','); label = named.indexOf('InvoicedOS') >= 0 ? 'Receivables Vs Payables (InvoicedOS)' : named.some(function(n){ return /^Standard_/.test(n); }) ? 'Standard materials' : named.join(', '); }
   var dc = DATE_COLS[typ], newest = null, oldest = null;
@@ -9902,12 +9912,13 @@ renderStockBlockStation = function(){
       const byArt = {}; list.forEach(r => { (byArt[r.sku] = byArt[r.sku] || []).push(r); });
       return `<div class="card table-wrap" style="margin-bottom:12px;"><table class="grid-table">
         <thead><tr><th colspan="4">${whLabel(w)} <span class="cell-sub" style="font-weight:400;">· ${list.reduce((s,r)=>s+xSbLeft(r),0)} item(s) blocked</span></th></tr>
-        <tr><th>Article</th><th>Blocked against SO</th><th class="num">Qty blocked</th><th class="num">Stock in hand</th></tr></thead>
+        <tr><th>Article</th><th>Blocked against SO</th><th class="num">Qty blocked</th><th class="num">Stock in hand <span class="cell-sub" style="font-weight:400;">(Normal)</span></th></tr></thead>
         <tbody>${Object.keys(byArt).length ? Object.entries(byArt).map(([sku, rs]) => rs.map((r, i) => `<tr>
           ${i===0 ? `<td rowspan="${rs.length}"><div class="cell-primary">${xe(r.article)}</div><div class="cell-sub">${xe(sku)}</div></td>` : ''}
           <td><div class="cell-primary">${r.so}</div><div class="cell-sub">${xe(r.customer || customerForSo(r.so))}</div></td>
           <td class="num">${xSbLeft(r)} ${xe(r.uom)}${xSbLeft(r) !== r.qtyRequested ? `<div class="cell-sub">of ${r.qtyRequested}; rest dispatched</div>` : ''}</td>
-          ${i===0 ? `<td class="num" rowspan="${rs.length}">${stockInHand(sku, w) === null ? '—' : stockInHand(sku, w)}</td>` : ''}</tr>`).join('')).join('')
+          ${i===0 ? (() => { const ih = stockInHand(sku, w), bl = rs.reduce((s2, x) => s2 + xSbLeft(x), 0), over = bl - (+ih || 0);
+            return `<td class="num" rowspan="${rs.length}">${ih === null ? '—' : ih}${over > 0 ? `<div class="cell-sub" style="color:var(--critical);font-weight:600;">Over-blocked by ${over}: blocks exceed Normal-location stock</div>` : ''}</td>`; })() : ''}</tr>`).join('')).join('')
           : `<tr><td colspan="4"><div class="empty-note">Nothing blocked here.</div></td></tr>`}</tbody></table></div>`;
     }).join('')}
     <div class="group-label">Requests</div>
