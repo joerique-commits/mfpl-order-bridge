@@ -774,7 +774,8 @@ var STORES = {
   ob_so_settings:{ t:'value' },
   ob_size_log:{ t:'value' },
   ob_approval_rules:{ t:'value' },
-  ob_plan_settings:{ t:'value' }
+  ob_plan_settings:{ t:'value' },
+  ob_plan_values:{ t:'value' }
 };
 var USER_RE = /^ob_(profiles$|approver_me$|inbox_read_|inbox_seen_|mute_|unfollow_)/;   // kept per signed-in user
 function cfgFor(k){ if (Object.prototype.hasOwnProperty.call(STORES, k)) return STORES[k]; if (USER_RE.test(k) && /^[A-Za-z0-9_]+$/.test(k)) return { t:'user' }; return null; }
@@ -16625,7 +16626,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
 // card's stages, and readiness C0-C4. Plans backward: each stage has a "start by" day = factory date minus N days, where N
 // comes from Planning › Settings and can differ by product group (a table has no upholstery). Progress is read forward
 // from the job card. Its only saved record is ob_plan_settings (admin edits it). Step 1 = Order drill-down, Data health,
-// Settings. If any of it fails, the rest of Order Bridge carries on.
+// Settings. Step 2 (8 Dec) adds Month forecast and Achieved, with values for named people only. If any of it fails, the rest of Order Bridge carries on.
 (function(){
   try {
     const PL_KEY = 'ob_plan_settings';
@@ -16654,6 +16655,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       return PL_CACHE = v;
     }
     if (typeof XLIVE === 'object' && XLIVE) XLIVE[PL_KEY] = () => { PL_CACHE = null; PL_LINES = null; };
+    if (typeof XLIVE === 'object' && XLIVE) XLIVE.ob_plan_values = () => {};
     window.addEventListener('storage', e => { if (e.key === PL_KEY){ PL_CACHE = null; PL_LINES = null; } });
     function plWordsRe(words){
       const w = String(words || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -16899,6 +16901,130 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       </div>`;
     }
 
+    // ---------------------------------------------------------------- Step 2 (JK, 8 Dec 2026): Month forecast, Achieved, values
+    // Values are shown only to admins and to people on the "Planning values" list (User Permissions › Menu visibility).
+    // PO value to MFPL = the PO Summary "CP" of the line. CP is already the line total (qty × unit cost), pre-GST, so it is
+    // not multiplied by qty again. Flush out value = the line's share of its SO's value before GST (PI taxable amount),
+    // split over all the SO's PO lines by cost: the same split Payables › Projection Analysis uses. Internal (IDC) stock
+    // orders have no client, so no flush out. Completed (Achieved) = QC report ticked AND packing done (JK: option b).
+    const PV_KEY = 'ob_plan_values';
+    const plMe = () => String((window.__OB && window.__OB.user && window.__OB.user.uid) || (state.currentUser && state.currentUser.id) || '');
+    function pvSet(){ let v = null; try { v = ls.get(PV_KEY, null); } catch(e){} return (v && Array.isArray(v.people)) ? v : { people:[] }; }
+    const plMoney = () => state.role === 'admin' || pvSet().people.includes(plMe());
+    let PL_SOCP = null;
+    function plSoCp(){ if (PL_SOCP) return PL_SOCP; const m = {}; X.poLines.forEach(l => { const so = l.linkSo || l.so; m[so] = (m[so] || 0) + (l.cp || 0); }); return PL_SOCP = m; }
+    function plVal(o){
+      const cp = (POL_BY_PO[o.po] || []).filter(l => l.code === o.sku && (l.linkSo || l.so) === o.so).reduce((a, l) => a + (l.cp || 0), 0);
+      const h = DPI_BY_SO[o.so], tot = plSoCp()[o.so] || 0;
+      const stock = !h || h.ic;
+      const flush = !stock && h.value && tot ? h.value * cp / tot : 0;
+      return { cp, flush, stock };
+    }
+    const plL = n => { n = Math.round(n || 0); return n >= 1e7 ? '₹' + (n / 1e7).toFixed(2) + ' Cr' : n >= 1e5 ? '₹' + (n / 1e5).toFixed(1) + ' L' : fmtRupees(n); };
+    const plMonthName = k => new Date(k + '-01T00:00:00Z').toLocaleDateString('en-GB', { month:'short', year:'numeric', timeZone:'UTC' });
+    function plSum(rows){
+      const m = { lines:rows.length, qty:0, cp:0, flush:0, sos:new Set(), pos:new Set(), skus:new Set(), behind:0, stock:0 };
+      rows.forEach(L => { const v = L.v || (L.v = plVal(L.o)); m.qty += L.qty; m.cp += v.cp; m.flush += v.flush; m.sos.add(L.o.so); m.pos.add(L.o.po); m.skus.add(L.o.sku);
+        if (L.slack != null && L.slack < 0) m.behind++; if (v.stock) m.stock++; });
+      return m;
+    }
+    function plBars(rows, key, fmt){
+      const mx = Math.max(1, ...rows.map(r => r[key]));
+      return rows.map(r => `<div class="pl-hrow pl-mrow"><div class="cell-primary">${xe(r.label)}</div><div class="pl-bar"><i style="width:${r[key] / mx * 100}%;background:${r.col || 'var(--domain-prod,#5C3E7D)'}"></i></div><span class="num pl-pct">${fmt(r[key])}</span></div>`).join('');
+    }
+
+    function plMonth(){
+      const open = plOpen(), money = plMoney(), today = todayStr(), cur = today.slice(0, 7);
+      const keys = []; for (let i = 0; i < 6; i++){ const d = new Date(cur + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + i); keys.push(d.toISOString().slice(0, 7)); }
+      const B = [{ k:'late', label:'Overdue', note:'factory date already passed, not packed', col:'var(--critical)', f:L => L.F && L.F < today }]
+        .concat(keys.map(k => ({ k, label:plMonthName(k), f:L => L.F && L.F >= today && L.F.slice(0, 7) === k })))
+        .concat([{ k:'later', label:'Later', f:L => L.F && L.F.slice(0, 7) > keys[5] }, { k:'nodate', label:'No date', col:'var(--ink-faint)', f:L => !L.F }]);
+      B.forEach(b => { b.rows = open.filter(b.f); Object.assign(b, plSum(b.rows)); });
+      const sel = B.find(b => b.k === state.plMonth) || B.find(b => b.k === cur) || B[1];
+      const by = state.plMby || 'qty';
+      const th = money ? '<th class="num">PO value to MFPL</th><th class="num">Flush out</th>' : '';
+      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.flush)}</td>` : '';
+      const sos = {}; sel.rows.forEach(L => { (sos[L.o.so] = sos[L.o.so] || []).push(L); });
+      const soRows = Object.keys(sos).map(so => { const h = DPI_BY_SO[so] || {}, m = plSum(sos[so]), d = sos[so].map(L => L.F).filter(Boolean).sort();
+        return { so, h, m, last:d.length ? d[d.length - 1] : null, owe:h.value && !h.ic ? Math.max(0, h.value - (h.collectedExTax || 0)) : 0 }; })
+        .sort((a, b) => (a.last || '9999').localeCompare(b.last || '9999'));
+      return plCover(open) + `
+      <div class="card" style="padding:14px 18px;">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;"><span class="cell-primary" style="margin-right:6px;">Open factory work by month of the factory date</span>
+          ${[['qty', 'Pieces'], ['lines', 'SKU lines']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-mby="${k}">${t}</button>`).join('')}</div>
+        ${plBars(B, by, by === 'cp' || by === 'flush' ? plL : n => n)}
+      </div>
+      <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">SOs</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th class="num">Behind</th>${th}</tr></thead>
+        <tbody>${B.map(b => `<tr class="clickable" data-pl-month="${b.k}" ${b === sel ? 'style="background:var(--surface-sunken);"' : ''}><td><div class="cell-primary">${xe(b.label)}</div>${b.note ? `<div class="cell-sub">${b.note}</div>` : ''}</td>
+          <td class="num">${b.sos.size}</td><td class="num">${b.pos.size}</td><td class="num">${b.skus.size}</td><td class="num">${b.qty}</td><td class="num">${b.behind ? `<span style="color:var(--critical)">${b.behind}</span>` : '—'}</td>${td(b)}</tr>`).join('')}
+        <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${m.behind}</td>${td(m)}`)(plSum(open))}</tr></tbody></table></div>
+      <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${soRows.length} sales order${soRows.length === 1 ? '' : 's'}, latest factory date last</div>
+      ${soRows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>SO</th><th>Customer</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th>Last factory date</th>${th}${money ? '<th class="num">Client still owes (SO)</th>' : ''}</tr></thead>
+        <tbody>${soRows.slice(0, 200).map(r => `<tr class="clickable" data-pl-goso="${xe(r.so)}"><td class="mono">${xe(r.so)}</td><td>${xe(r.h.customer || sos[r.so][0].o.customer || '')}${r.h.ic || !r.h.so ? '<div class="cell-sub">Stock order, no client</div>' : ''}${r.m.behind ? `<div class="cell-sub" style="color:var(--critical)">${r.m.behind} behind</div>` : ''}</td>
+          <td class="num">${r.m.pos.size}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${td(r.m)}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+        ${soRows.length > 200 ? '<div class="cell-sub" style="margin-top:6px;">First 200 shown.</div>' : ''}` : '<div class="card empty-note" style="padding:16px;">Nothing in this month.</div>'}
+      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Flush out is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. "Client still owes" is the whole SO\'s value less what has been collected, before GST.' : ''}</div>`;
+    }
+
+    function plAchieved(){
+      const idx = xCatIndex(), money = plMoney(), cur = todayStr().slice(0, 7);
+      const doneAt = o => { if (!xQcReady(o)) return null; const pk = xQcStage(o, 'packing'), q = o.qcReport || {};
+        const d = [pk && pk.endDateISO, q.at].filter(Boolean).map(x => String(x).slice(0, 10)).sort(); return d.length ? d[d.length - 1] : null; };
+      const all = [], byPo = {};
+      plLines().forEach(L => { const d = doneAt(L.o); (byPo[L.o.po] = byPo[L.o.po] || []).push(d); if (d) all.push(Object.assign({}, L, { done:d })); });
+      const keys = []; for (let i = 5; i >= 0; i--){ const d = new Date(cur + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() - i); keys.push(d.toISOString().slice(0, 7)); }
+      const poDone = {}; Object.keys(byPo).forEach(po => { const d = byPo[po]; if (d.every(Boolean)) poDone[po] = d.slice().sort().pop(); });
+      const M = keys.map(k => { const rows = all.filter(L => L.done.slice(0, 7) === k), m = plSum(rows);
+        const fullPos = Object.keys(poDone).filter(po => poDone[po].slice(0, 7) === k);
+        const ontime = rows.filter(L => L.F).length ? Math.round(rows.filter(L => L.F && L.done <= L.F).length / rows.filter(L => L.F).length * 100) : null;
+        return Object.assign(m, { k, label:plMonthName(k), rows, fullPos, nFull:fullPos.length, ontime }); });
+      const sel = M.find(m => m.k === state.plAch) || M[M.length - 1];
+      const th = money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : '';
+      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.flush)}</td>` : '';
+      const by = state.plAby || 'qty';
+      return `
+      <div class="preview-banner" style="margin-bottom:10px;"><div>A SKU line counts as completed when its QC report is ticked <b>and</b> packing is done on the job card, in the month the later of the two happened. A PO counts as fully completed in the month its last factory line was completed.</div></div>
+      <div class="card" style="padding:14px 18px;">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;"><span class="cell-primary" style="margin-right:6px;">Completed per month, last 6 months</span>
+          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-aby="${k}">${t}</button>`).join('')}</div>
+        ${plBars(M, by, by === 'cp' || by === 'flush' ? plL : n => n)}
+      </div>
+      <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">Pieces</th><th class="num">SKU lines</th><th class="num">Different SKUs</th><th class="num">Full POs</th><th class="num">On or before factory date</th>${th}</tr></thead>
+        <tbody>${M.slice().reverse().map(m => `<tr class="clickable" data-pl-ach="${m.k}" ${m === sel ? 'style="background:var(--surface-sunken);"' : ''}><td class="cell-primary">${xe(m.label)}${m.k === cur ? ' <span class="cell-sub">(so far)</span>' : ''}</td>
+          <td class="num">${m.qty}</td><td class="num">${m.lines}</td><td class="num">${m.skus.size}</td><td class="num">${m.nFull}</td><td class="num">${m.ontime == null ? '—' : m.ontime + '%'}</td>${td(m)}</tr>`).join('')}</tbody></table></div>
+      <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${sel.lines} SKU line${sel.lines === 1 ? '' : 's'} completed${sel.nFull ? ', ' + sel.nFull + ' full PO' + (sel.nFull === 1 ? '' : 's') : ''}</div>
+      ${sel.rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Completed</th><th>SKU</th><th>SO / PO</th><th class="num">Pieces</th><th>Factory date</th>${money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : ''}</tr></thead>
+        <tbody>${sel.rows.slice().sort((a, b) => b.done.localeCompare(a.done)).slice(0, 200).map(L => `<tr>
+          <td style="white-space:nowrap;">${fmtDate(L.done)}</td>
+          <td><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button><div class="cell-sub mono">${xe(L.o.sku)}</div></td>
+          <td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}${sel.fullPos.includes(L.o.po) ? ' · <b>PO complete</b>' : ''}</div></td>
+          <td class="num">${L.qty}</td><td>${L.F ? fmtDate(L.F) + (L.done > L.F ? `<div class="cell-sub" style="color:var(--critical)">${dDiff(L.done, L.F)} d late</div>` : '') : '—'}</td>
+          ${money ? `<td class="num">${fmtRupees(Math.round(L.v.cp))}</td><td class="num">${L.v.stock ? '<span class="cell-sub">stock order</span>' : fmtRupees(Math.round(L.v.flush))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+        : '<div class="card empty-note" style="padding:16px;">Nothing completed in this month.</div>'}`;
+    }
+
+    // "Planning values" list, kept with Menu visibility in User Permissions (admin only)
+    function pvCard(){
+      const v = pvSet(), d = state.pvDraft || (state.pvDraft = v.people.slice());
+      const people = USERS.filter(u => u.role !== 'admin').sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      return `<div class="card action-card" style="margin-top:16px;">
+        <div class="ac-title">Planning values: who sees money in Planning</div>
+        <div class="cell-sub" style="max-width:820px;">Ticked people see PO value to MFPL and flush out values in Planning › Month forecast and Achieved. Admins always see them. Everyone else who can open Planning sees pieces and counts only. This hides the figures on screen; it is not a security lock, because the order data file itself carries the costs.</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px 16px;margin-top:10px;">${people.map(u => `<label style="display:flex;gap:8px;align-items:center;font-size:13.5px;"><input type="checkbox" data-pv="${xe(u.id)}" ${d.includes(u.id) ? 'checked' : ''} style="width:auto;margin:0;"> <span>${xe(u.name)} <span class="cell-sub">${xe((ROLES[u.role] || {}).label || u.role)}</span></span></label>`).join('') || '<span class="cell-sub">No users yet.</span>'}</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:12px;"><button type="button" class="btn btn-primary btn-sm" id="pvSave">Save</button><span class="cell-sub">${xe(state.pvMsg || (v.changedBy ? 'Last changed by ' + v.changedBy + ' on ' + fmtDT(v.changedAt) : ''))}</span></div>
+      </div>`;
+    }
+    const _rup = renderUserPermissions;
+    renderUserPermissions = function(){ const h = _rup.apply(this, arguments); try { return state.permTab === 'visibility' && state.role === 'admin' ? h + pvCard() : h; } catch(e){ console.error('planning values', e); return h; } };
+    function pvWire(){
+      const c = document.getElementById('content'); if (!c || state.permTab !== 'visibility') return;
+      c.querySelectorAll('[data-pv]').forEach(i => i.addEventListener('change', () => { const d = state.pvDraft || [], id = i.dataset.pv;
+        state.pvDraft = i.checked ? d.filter(x => x !== id).concat([id]) : d.filter(x => x !== id); state.pvMsg = 'Not saved yet'; renderAll(); }));
+      const s = c.querySelector('#pvSave'); if (s) s.addEventListener('click', () => {
+        const people = (state.pvDraft || []).filter(id => USERS.some(u => u.id === id));
+        ls.set(PV_KEY, { people, changedBy:actingUserName(), changedAt:nowIso() }); state.pvDraft = null; state.pvMsg = 'Saved'; renderAll(); });
+    }
+
     // ---------------------------------------------------------------- Settings
     function plSettings(){
       const set = plSet(), admin = state.role === 'admin', open = plOpen();
@@ -16955,13 +17081,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     }
 
     // ---------------------------------------------------------------- page
-    const PL_TABS = [['today', 'Today'], ['week', 'Week list'], ['drill', 'Order drill-down'], ['board', 'Stage board'], ['health', 'Data health'], ['settings', 'Settings']];
+    const PL_TABS = [['today', 'Today'], ['week', 'Week list'], ['month', 'Month forecast'], ['achieved', 'Achieved'], ['drill', 'Order drill-down'], ['board', 'Stage board'], ['health', 'Data health'], ['settings', 'Settings']];
     function plRender(){
       try {
         const tab = state.plTab || 'today';
         if (tab === 'settings' && state.role === 'admin'){ const d = plDraft(), set = plSet();
           PL_CACHE = Object.assign({}, set, { fallback:d.fallback, groups:d.groups.map(g => Object.assign({}, g, { re:plWordsRe(g.words) })) }); PL_LINES = null; }
-        const body = tab === 'today' ? plToday() : tab === 'week' ? plWeek() : tab === 'board' ? plBoard() : tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
+        const body = tab === 'today' ? plToday() : tab === 'week' ? plWeek() : tab === 'month' ? plMonth() : tab === 'achieved' ? plAchieved() : tab === 'board' ? plBoard() : tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
         if (tab === 'settings' && state.role === 'admin'){ PL_CACHE = null; PL_LINES = null; }
         return `<div class="pl-tabs" role="tablist">${PL_TABS.map(([k, t]) => `<button type="button" role="tab" class="btn btn-sm ${tab === k ? 'btn-primary' : ''}" data-pl-tab="${k}" aria-selected="${tab === k}">${t}</button>`).join('')}</div>
           <div class="cell-sub" style="margin:0 0 12px;">Plans backward from the factory date: each stage has a start-by day set in Settings. Progress comes from the job card. Read-only; nothing here changes an order.</div>` + body;
@@ -16996,18 +17122,19 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       + '.pl-lh{display:flex;justify-content:space-between;gap:6px;font-size:12.5px;font-weight:600;margin-bottom:6px}.pl-tile{display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:6px;font:inherit;font-size:12.5px;color:inherit;cursor:pointer}.pl-tile:hover{border-color:var(--line-strong)}.pl-tb{border-left-color:var(--critical)}.pl-ts{border-left-color:var(--warn)}'
       + '.pl-days{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.pl-day1{border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;background:var(--surface)}.pl-day1 b{display:block;font-size:22px}.pl-day1 span{font-size:12.5px;color:var(--ink-soft)}.pl-today{border-color:var(--domain-prod,#5C3E7D);background:var(--domain-prod-tint,#EBE2F2)}'
       + '.pl-buckets{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.pl-bk{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;padding:12px 14px;font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line)}.pl-bk b{font-size:26px}.pl-bk-on{outline:2px solid var(--domain-prod,#5C3E7D)}'
+      + '.pl-mrow{grid-template-columns:minmax(0,9em) minmax(0,1fr) 6em}'
       + '@media(max-width:720px){.pl-days{grid-template-columns:repeat(3,minmax(0,1fr))}}'
       + '.pl-day{width:4.2em}.pl-set td{vertical-align:top}'
       + '@media(max-width:720px){.pl-line{grid-template-columns:minmax(0,1fr)}.pl-tl{grid-template-columns:repeat(4,minmax(0,1fr))}.pl-hrow{grid-template-columns:minmax(0,1fr) 3.5em}.pl-hrow .pl-bar{grid-column:1/-1;grid-row:2}}';
     document.head.appendChild(st);
 
     const _go = goTo;
-    goTo = function(id){ if (id === 'planning'){ state.plDraft = null; state.plMsg = ''; } return _go.apply(this, arguments); };
+    goTo = function(id){ if (id === 'planning'){ state.plDraft = null; state.plMsg = ''; } if (id === 'userpermissions'){ state.pvDraft = null; state.pvMsg = ''; } return _go.apply(this, arguments); };
 
     const _ra = renderAll;
     renderAll = function(){
       const r = _ra.apply(this, arguments);
-      try { if (state.module === 'planning') plWire(); } catch(e){ console.error('planning', e); }
+      try { if (state.module === 'planning') plWire(); if (state.module === 'userpermissions') pvWire(); } catch(e){ console.error('planning', e); }
       return r;
     };
     function rer(){ renderAll(); }
@@ -17018,6 +17145,11 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       c.querySelectorAll('[data-pl-so]').forEach(b => b.addEventListener('click', () => { state.plOpenSo = state.plOpenSo === b.dataset.plSo ? null : b.dataset.plSo; rer(); }));
       c.querySelectorAll('[data-pl-more]').forEach(b => b.addEventListener('click', () => { state.plShow = (state.plShow || 60) + 60; rer(); }));
       c.querySelectorAll('[data-pl-week]').forEach(b => b.addEventListener('click', () => { state.plWeek = +b.dataset.plWeek; rer(); }));
+      c.querySelectorAll('[data-pl-month]').forEach(b => b.addEventListener('click', () => { state.plMonth = b.dataset.plMonth; rer(); }));
+      c.querySelectorAll('[data-pl-mby]').forEach(b => b.addEventListener('click', () => { state.plMby = b.dataset.plMby; rer(); }));
+      c.querySelectorAll('[data-pl-ach]').forEach(b => b.addEventListener('click', () => { state.plAch = b.dataset.plAch; rer(); }));
+      c.querySelectorAll('[data-pl-aby]').forEach(b => b.addEventListener('click', () => { state.plAby = b.dataset.plAby; rer(); }));
+      c.querySelectorAll('[data-pl-goso]').forEach(b => b.addEventListener('click', () => { state.plTab = 'drill'; state.plQ = b.dataset.plGoso; state.plOpenSo = b.dataset.plGoso; state.plOnly = 'all'; rer(); window.scrollTo(0, 0); }));
       c.querySelectorAll('[data-pl-bucket]').forEach(b => b.addEventListener('click', () => { state.plBucket = +b.dataset.plBucket; rer(); }));
       const gs = c.querySelector('#plGroup'); if (gs) gs.addEventListener('change', () => { state.plGroup = gs.value; rer(); });
       const q = c.querySelector('#plQ');
