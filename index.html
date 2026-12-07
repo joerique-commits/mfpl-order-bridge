@@ -16774,6 +16774,98 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         </div>`).join('')}</div>`).join('')}</div>`;
     }
 
+
+
+    // ---------------------------------------------------------------- Week list and Today (JK 7 Dec: live now, on today's data)
+    const PL_SECTION = ['Carpentry', 'Carpentry', 'Fabrication', 'Polishing', 'Upholstery', 'QC', 'Packing'];
+    const PL_CORD = { C1:0, C2:1, C4:2, C3:3, C0:4 };   // floor order inside a day (JK 11 Nov)
+    const plSort = (a, b) => (a.nextBy || '').localeCompare(b.nextBy || '') || (PL_CORD[a.c] - PL_CORD[b.c]);
+    function plCover(open){
+      const f = open.filter(L => L.basis === 'factory').length, c = open.filter(L => L.basis === 'client').length, n = open.length - f - c, jc = open.filter(L => L.jc).length;
+      const pct = x => open.length ? Math.round(x / open.length * 100) : 0;
+      return `<div class="preview-banner" style="margin-bottom:10px;"><div><span class="pill ${pct(f) >= 80 && pct(jc) >= 80 ? 'good' : 'warn'}"><span class="dot"></span>Based on today's data</span>
+        ${pct(f)}% of open lines have a factory date, ${pct(c)}% only a client date (used minus ${DL_BUF} days), and <b>${n} have no date, so they are not in these lists</b>. ${pct(jc)}% have a job card; lines without one are planned from Pre Frame.</div></div>`;
+    }
+    const plFlags = L => [L.c === 'C0' ? 'no job card' : '', (L.c === 'C3' || L.c === 'C4') ? 'RM not confirmed' : '', (L.c === 'C2' || L.c === 'C3') && L.next <= 4 ? 'fabric pending' : '']
+      .filter(Boolean).map(t => `<span style="color:var(--critical)">${t}</span>`).join(' · ');
+    function plRowsTable(rows){
+      if (!rows.length) return '<div class="card empty-note" style="padding:16px;">Nothing here.</div>';
+      return `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Start by</th><th>Stage to start</th><th>SKU</th><th>SO / PO</th><th>Ready</th><th>Now at</th><th>Slack</th></tr></thead><tbody>
+        ${rows.map(L => `<tr>
+          <td style="white-space:nowrap;">${fmtDate(L.nextBy)}</td>
+          <td><div class="cell-primary">${xe(PL_STAGES[L.next].label)}</div><div class="cell-sub">${PL_SECTION[L.next]}</div></td>
+          <td><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button><div class="cell-sub">${xe(L.group.name)} · ${L.qty} pc</div>${plFlags(L) ? `<div class="cell-sub">${plFlags(L)}</div>` : ''}</td>
+          <td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}</div></td>
+          <td>${xCatPill(L.c)}</td>
+          <td class="cell-sub">${L.jc ? (L.reached < 0 ? 'Not started' : xe(PL_STAGES[L.reached].label) + ' reached') + (L.scanAge != null && L.scanAge > 7 ? `<br><span style="color:var(--warn)">scanned ${L.scanAge} d ago</span>` : '') : 'No job card'}</td>
+          <td>${plSlack(L)}</td></tr>`).join('')}</tbody></table></div>`;
+    }
+    function plWeek(){
+      const open = plOpen(), w = +(state.plWeek || 0), today = todayStr();
+      const dow = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7, mon = addD(today, -dow + 7 * w), sun = addD(mon, 6);
+      const due = open.filter(L => L.nextBy && ((L.nextBy >= mon && L.nextBy <= sun) || (w === 0 && L.nextBy < mon))).sort(plSort);
+      const late = due.filter(L => L.nextBy < mon).length;
+      const days = [0, 1, 2, 3, 4, 5].map(i => addD(mon, i));
+      return plCover(open) + `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">${['This week', 'Next week', 'Week after'].map((t, i) => `<button type="button" class="btn btn-sm ${w === i ? 'btn-primary' : ''}" data-pl-week="${i}">${t}</button>`).join('')}
+        <span class="cell-sub" style="align-self:center;">${fmtDate(mon)} – ${fmtDate(sun)}</span></div>
+      <div class="pl-days">${days.map(d => `<div class="pl-day1 ${d === today ? 'pl-today' : ''}"><b>${due.filter(L => L.nextBy === d).length}</b><span>${new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday:'short', day:'numeric', timeZone:'UTC' })}</span></div>`).join('')}</div>
+      ${late ? `<div class="cell-sub" style="color:var(--critical);margin:6px 0 10px;"><b>${late} stage starts are already late</b> and are carried into this week at the top.</div>` : ''}
+      <div class="cell-sub" style="margin-bottom:8px;">Stages that must start this week, earliest first, then C1, C2, C4, C3, C0 within a day. ${due.length} in all.</div>
+      ${plRowsTable(due)}`;
+    }
+    function plToday(){
+      const open = plOpen();
+      const B = [
+        { t:'Behind: start now', c:'critical', f:L => L.slack != null && L.slack < 0 },
+        { t:'Must start today', c:'warn', f:L => L.slack === 0 },
+        { t:'Start in the next 7 days', c:'warn', f:L => L.slack > 0 && L.slack <= 7 },
+        { t:'Can wait', c:'good', f:L => L.slack > 7 },
+      ].map(b => Object.assign(b, { rows:open.filter(b.f).sort((a, c) => a.slack - c.slack || PL_CORD[a.c] - PL_CORD[c.c]) }));
+      const secs = ['Carpentry', 'Fabrication', 'Polishing', 'Upholstery', 'QC', 'Packing'];
+      const soon = open.filter(L => L.slack != null && L.slack <= 7 && L.next >= 0 && L.next < 7);
+      const mx = Math.max(1, ...secs.map(s => soon.filter(L => PL_SECTION[L.next] === s).length));
+      const pick = state.plBucket != null ? +state.plBucket : 0;
+      return plCover(open) + `
+      <div class="pl-buckets">${B.map((b, i) => `<button type="button" class="card pl-bk ${pick === i ? 'pl-bk-on' : ''}" data-pl-bucket="${i}">
+        <span class="pill ${b.c}"><span class="dot"></span>${b.t}</span><b>${b.rows.length}</b>
+        <span class="cell-sub">${b.rows.slice(0, 3).map(L => xe(L.o.article || L.o.sku)).join(', ')}${b.rows.length > 3 ? '…' : ''}</span></button>`).join('')}</div>
+      <div class="card" style="padding:14px 18px;margin:12px 0;"><div class="cell-primary" style="margin-bottom:6px;">Stage starts per section, next 7 days (red part = already late)</div>
+        ${secs.map(s => { const r = soon.filter(L => PL_SECTION[L.next] === s), l = r.filter(L => L.slack < 0).length;
+          return `<div class="pl-hrow"><div class="cell-primary">${s}</div><div class="pl-bar" style="display:flex;"><i style="width:${l / mx * 100}%;background:var(--critical)"></i><i style="width:${(r.length - l) / mx * 100}%;background:var(--domain-prod,#5C3E7D)"></i></div><span class="num pl-pct">${r.length}</span></div>`; }).join('')}
+        <div class="cell-sub" style="margin-top:6px;">No capacity is set yet, so this shows load, not overload.</div></div>
+      <div class="cell-primary" style="margin-bottom:6px;">${xe(B[pick].t)} · ${B[pick].rows.length}</div>
+      ${plRowsTable(B[pick].rows.slice(0, 150))}${B[pick].rows.length > 150 ? `<div class="cell-sub" style="margin-top:6px;">First 150 shown.</div>` : ''}`;
+    }
+
+    // ---------------------------------------------------------------- Stage board: where every open factory line sits today
+    function plBoard(){
+      const open = plOpen(), today = todayStr(), gsel = state.plGroup || '';
+      const rows = gsel ? open.filter(L => L.group.name === gsel) : open;
+      const since = L => { if (!L.jc || L.reached < 0) return null; const s = (L.jc.stages || []).find(x => x.key === STAGE_SEQ[L.reached]) || {};
+        const d = s.endDateISO || s.startDateISO; return d ? dDiff(today, d) : null; };
+      const lanes = [{ t:'No job card', f:L => !L.jc }, { t:'Card, not started', f:L => L.jc && L.reached < 0 }]
+        .concat(PL_STAGES.slice(0, 6).map((s, k) => ({ t:s.label + ' reached', f:L => L.jc && L.reached === k })));
+      const groups = Array.from(new Set(open.map(L => L.group.name))).sort();
+      return `
+      <div class="card" style="padding:12px 18px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <span class="cell-sub">Product group</span>
+        <select id="plGroup" class="input" style="width:auto;"><option value="">All (${open.length})</option>${groups.map(g => `<option ${g === gsel ? 'selected' : ''}>${xe(g)}</option>`).join('')}</select>
+        <span class="cell-sub">Open MFPL factory lines by the furthest stage on their job card. Most urgent first in each column.</span>
+      </div>
+      <div class="table-wrap" style="margin-top:10px;"><div class="pl-board">${lanes.map(l => {
+        const r = rows.filter(l.f).sort((a, b) => (a.slack == null ? 9999 : a.slack) - (b.slack == null ? 9999 : b.slack));
+        const late = r.filter(L => L.slack != null && L.slack < 0).length;
+        return `<div class="pl-lane"><div class="pl-lh"><span>${xe(l.t)}</span><b>${r.length}</b></div>${late ? `<div class="cell-sub" style="color:var(--critical);margin-bottom:4px;">${late} behind</div>` : ''}
+          ${r.slice(0, 8).map(L => { const sd = since(L);
+            return `<button type="button" class="pl-tile ${L.slack != null && L.slack < 0 ? 'pl-tb' : L.jc && (L.scanAge == null || L.scanAge > 7) ? 'pl-ts' : ''}" data-open="${xe(L.o.id)}" title="Open this SKU line">
+              <span class="cell-primary">${xe(L.o.article || L.o.sku)}</span> ${xCatPill(L.c)}<br>
+              <span class="cell-sub">SO …${xe(String(L.o.so).slice(-4))}${sd != null ? ' · here ' + sd + ' d' : ''}</span><br>${plSlack(L)}</button>`; }).join('')}
+          ${r.length > 8 ? `<div class="cell-sub" style="padding:4px 2px;">+ ${r.length - 8} more</div>` : ''}</div>`; }).join('')}</div></div>
+      <div class="pl-legend"><span><i style="background:var(--critical)"></i>Behind its start-by date</span><span><i style="background:var(--warn)"></i>Job card not scanned for 7+ days</span></div>
+      <div class="cell-sub" style="margin-top:8px;">If most lines sit in "No job card" or "Card, not started", that is a data gap before it is a production problem — see Data health.</div>`;
+    }
+
     // ---------------------------------------------------------------- Data health
     function plHealth(){
       const open = plOpen(), n = open.length || 1;
@@ -16863,13 +16955,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     }
 
     // ---------------------------------------------------------------- page
-    const PL_TABS = [['drill', 'Order drill-down'], ['health', 'Data health'], ['settings', 'Settings']];
+    const PL_TABS = [['today', 'Today'], ['week', 'Week list'], ['drill', 'Order drill-down'], ['board', 'Stage board'], ['health', 'Data health'], ['settings', 'Settings']];
     function plRender(){
       try {
-        const tab = state.plTab || 'drill';
+        const tab = state.plTab || 'today';
         if (tab === 'settings' && state.role === 'admin'){ const d = plDraft(), set = plSet();
           PL_CACHE = Object.assign({}, set, { fallback:d.fallback, groups:d.groups.map(g => Object.assign({}, g, { re:plWordsRe(g.words) })) }); PL_LINES = null; }
-        const body = tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
+        const body = tab === 'today' ? plToday() : tab === 'week' ? plWeek() : tab === 'board' ? plBoard() : tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
         if (tab === 'settings' && state.role === 'admin'){ PL_CACHE = null; PL_LINES = null; }
         return `<div class="pl-tabs" role="tablist">${PL_TABS.map(([k, t]) => `<button type="button" role="tab" class="btn btn-sm ${tab === k ? 'btn-primary' : ''}" data-pl-tab="${k}" aria-selected="${tab === k}">${t}</button>`).join('')}</div>
           <div class="cell-sub" style="margin:0 0 12px;">Plans backward from the factory date: each stage has a start-by day set in Settings. Progress comes from the job card. Read-only; nothing here changes an order.</div>` + body;
@@ -16900,6 +16992,11 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       + '.pl-legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;color:var(--ink-soft);margin-top:12px}.pl-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}'
       + '.pl-hrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) 3.5em;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}'
       + '.pl-bar{height:16px;background:var(--surface-sunken);border-radius:4px;overflow:hidden}.pl-bar i{display:block;height:100%}.pl-pct{text-align:right;font-weight:600}'
+      + '.pl-board{display:grid;grid-template-columns:repeat(8,minmax(150px,1fr));gap:8px;min-width:1240px}.pl-lane{background:var(--surface-sunken);border-radius:10px;padding:8px;min-height:160px}'
+      + '.pl-lh{display:flex;justify-content:space-between;gap:6px;font-size:12.5px;font-weight:600;margin-bottom:6px}.pl-tile{display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:6px;font:inherit;font-size:12.5px;color:inherit;cursor:pointer}.pl-tile:hover{border-color:var(--line-strong)}.pl-tb{border-left-color:var(--critical)}.pl-ts{border-left-color:var(--warn)}'
+      + '.pl-days{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.pl-day1{border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;background:var(--surface)}.pl-day1 b{display:block;font-size:22px}.pl-day1 span{font-size:12.5px;color:var(--ink-soft)}.pl-today{border-color:var(--domain-prod,#5C3E7D);background:var(--domain-prod-tint,#EBE2F2)}'
+      + '.pl-buckets{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.pl-bk{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;padding:12px 14px;font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line)}.pl-bk b{font-size:26px}.pl-bk-on{outline:2px solid var(--domain-prod,#5C3E7D)}'
+      + '@media(max-width:720px){.pl-days{grid-template-columns:repeat(3,minmax(0,1fr))}}'
       + '.pl-day{width:4.2em}.pl-set td{vertical-align:top}'
       + '@media(max-width:720px){.pl-line{grid-template-columns:minmax(0,1fr)}.pl-tl{grid-template-columns:repeat(4,minmax(0,1fr))}.pl-hrow{grid-template-columns:minmax(0,1fr) 3.5em}.pl-hrow .pl-bar{grid-column:1/-1;grid-row:2}}';
     document.head.appendChild(st);
@@ -16920,9 +17017,12 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       c.querySelectorAll('[data-pl-only]').forEach(b => b.addEventListener('click', () => { state.plOnly = b.dataset.plOnly; state.plShow = 60; rer(); }));
       c.querySelectorAll('[data-pl-so]').forEach(b => b.addEventListener('click', () => { state.plOpenSo = state.plOpenSo === b.dataset.plSo ? null : b.dataset.plSo; rer(); }));
       c.querySelectorAll('[data-pl-more]').forEach(b => b.addEventListener('click', () => { state.plShow = (state.plShow || 60) + 60; rer(); }));
+      c.querySelectorAll('[data-pl-week]').forEach(b => b.addEventListener('click', () => { state.plWeek = +b.dataset.plWeek; rer(); }));
+      c.querySelectorAll('[data-pl-bucket]').forEach(b => b.addEventListener('click', () => { state.plBucket = +b.dataset.plBucket; rer(); }));
+      const gs = c.querySelector('#plGroup'); if (gs) gs.addEventListener('change', () => { state.plGroup = gs.value; rer(); });
       const q = c.querySelector('#plQ');
       if (q){ let t = null; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { state.plQ = q.value; state.plShow = 60; rer(); const n = document.getElementById('plQ'); if (n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); }); }
-      if (state.role !== 'admin' || (state.plTab || 'drill') !== 'settings') return;
+      if (state.role !== 'admin' || (state.plTab || 'today') !== 'settings') return;
       const d = plDraft(), grp = id => id === '_' ? { days:d.fallback } : d.groups.find(g => g.id === id);
       c.querySelectorAll('[data-pl-k]').forEach(i => i.addEventListener('change', () => {
         const g = grp(i.dataset.plG); if (!g) return; const v = i.value.trim();
