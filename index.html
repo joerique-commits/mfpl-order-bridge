@@ -773,7 +773,8 @@ var STORES = {
   ob_so_requests:{ t:'list', n:8, dir:'desc' },
   ob_so_settings:{ t:'value' },
   ob_size_log:{ t:'value' },
-  ob_approval_rules:{ t:'value' }
+  ob_approval_rules:{ t:'value' },
+  ob_plan_settings:{ t:'value' }
 };
 var USER_RE = /^ob_(profiles$|approver_me$|inbox_read_|inbox_seen_|mute_|unfollow_)/;   // kept per signed-in user
 function cfgFor(k){ if (Object.prototype.hasOwnProperty.call(STORES, k)) return STORES[k]; if (USER_RE.test(k) && /^[A-Za-z0-9_]+$/.test(k)) return { t:'user' }; return null; }
@@ -8073,6 +8074,7 @@ function renderAll(){
     warehousetag:['Warehouse Tag Station','QR-tagged handoff from factory packaging to the brand warehouse'],
     slots:['Last Mile Ops','Coordinate dispatch slots between sales and supply'],
     soapproval:['SO Approval Request','Sales send a new SO for approval — discount, freight and advance checked against the policy, then accounts confirm'],
+    planning:['Planning','Factory plan from the factory date back to each job card stage — read-only'],
     sorevision:['SO Revision Request','Standalone revision requests — reconciled against the original value and advance collected before sign-off'],
     adminuploads:['Admin Uploads','Admin only — the daily ERP exports, the data file and backups'],
     userpermissions:['User Permissions','Admin-only — user access, menu visibility and edit rights by role'],
@@ -8092,6 +8094,7 @@ function renderAll(){
   else if (state.module==='slots') content.innerHTML = renderLastMileOps();
   else if (state.module==='sorevision') content.innerHTML = renderSoRevision();
   else if (state.module==='soapproval') content.innerHTML = window.__soap ? window.__soap.render() : '';
+  else if (state.module==='planning') content.innerHTML = window.__plan ? window.__plan.render() : '';
   else if (state.module==='adminuploads') content.innerHTML = renderAdminUploads();
   else if (state.module==='userpermissions') content.innerHTML = renderUserPermissions();
   if (REAL_DATA) content.insertAdjacentHTML('afterbegin', realDataBanner(state.module));
@@ -16616,6 +16619,330 @@ renderAdminUploads = function(){
     ${teams.length ? `<table class="grid-table" style="margin-top:8px;"><thead><tr><th>Team</th><th>Reopens asked</th><th>Reopened / allowed</th><th>Corrections proposed</th><th>Accepted</th><th>Rejected</th></tr></thead><tbody>${teams.map(t => `<tr><td>${t}</td><td>${rows[t].asked}</td><td>${rows[t].opened}</td><td>${rows[t].fixes}</td><td>${rows[t].accepted}</td><td>${rows[t].rejected}</td></tr>`).join('')}</tbody></table>` : '<div class="empty-note">None this month.</div>'}</div>`;
 };
 window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, factoryLine, jobCardOf, can:k => dlCanStart(tFromKey(k)), addD, todayStr, inbox:() => inboxItems() };
+
+// ---------------------------------------------------------------- Planning menu, step 1 (JK, 7 Dec 2026)
+// A read-only planning view for the factory over data the app already holds: the factory date (Order Deadlines), the job
+// card's stages, and readiness C0-C4. Plans backward: each stage has a "start by" day = factory date minus N days, where N
+// comes from Planning › Settings and can differ by product group (a table has no upholstery). Progress is read forward
+// from the job card. Its only saved record is ob_plan_settings (admin edits it). Step 1 = Order drill-down, Data health,
+// Settings. If any of it fails, the rest of Order Bridge carries on.
+(function(){
+  try {
+    const PL_KEY = 'ob_plan_settings';
+    const PL_STAGES = STAGE_SEQ.map(k => ({ key:k, label:(STAGE_DEFS.find(d => d.key === k) || {}).label || k }));
+    const PL_SHORT = ['Pre Frame', 'Post Frame', 'Fab. QC', 'Polishing', 'Upholstery', 'Factory QC', 'Packing'];
+    // Placeholder days (JK 3 Dec: dummy numbers, changed in Settings). Polishing 30, Factory QC 15, Packing 7 = delay-risk rule r2.
+    const PL_DEFAULT = {
+      fallback:[45, 38, 33, 30, 22, 15, 7],
+      groups:[
+        { id:'g1', name:'Sofas & beds', words:'sofa, sectional, seater, bed, daybed, headboard, ottoman, pouf, chaise, lounge', days:[45, 38, 33, 30, 22, 15, 7] },
+        { id:'g2', name:'Chairs & stools', words:'chair, armchair, stool', days:[35, 30, 26, 23, 15, 10, 5] },
+        { id:'g3', name:'Tables & desks', words:'table, desk, console', days:[40, 33, 28, 25, null, 12, 6] },
+        { id:'g4', name:'Storage & cabinets', words:'unit, cabinet, sideboard, wardrobe, dresser, chest, shelf, bookshelf, bedside, credenza', days:[50, 42, 36, 32, null, 14, 7] },
+      ],
+    };
+    const plClone = v => JSON.parse(JSON.stringify(v));
+    let PL_CACHE = null;
+    function plSet(){
+      if (PL_CACHE) return PL_CACHE;
+      let v = null; try { v = ls.get(PL_KEY, null); } catch(e){}
+      v = (v && typeof v === 'object' && Array.isArray(v.groups)) ? plClone(v) : Object.assign(plClone(PL_DEFAULT), { placeholder:true });
+      if (!Array.isArray(v.fallback) || v.fallback.length !== 7) v.fallback = PL_DEFAULT.fallback.slice();
+      v.groups = v.groups.filter(g => g && Array.isArray(g.days) && g.days.length === 7);
+      v.log = Array.isArray(v.log) ? v.log : [];
+      v.groups.forEach(g => { g.re = plWordsRe(g.words); });
+      return PL_CACHE = v;
+    }
+    if (typeof XLIVE === 'object' && XLIVE) XLIVE[PL_KEY] = () => { PL_CACHE = null; PL_LINES = null; };
+    window.addEventListener('storage', e => { if (e.key === PL_KEY){ PL_CACHE = null; PL_LINES = null; } });
+    function plWordsRe(words){
+      const w = String(words || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      return w.length ? new RegExp('\\b(' + w.join('|') + ')s?\\b', 'i') : null;
+    }
+    // first group whose words appear in the article name (or code); none → "Everything else"
+    function plGroupOf(o){
+      const set = plSet(), txt = (o.article || '') + ' ' + (o.sku || '');
+      const g = set.groups.find(g => g.re && g.re.test(txt));
+      return g ? { id:g.id, name:g.name, days:g.days } : { id:'', name:'Everything else', days:set.fallback };
+    }
+
+    // ---------------------------------------------------------------- one row per MFPL factory line (PO raised)
+    let PL_LINES = null, PL_STAMP = '';
+    function plLines(){
+      const idx = xCatIndex(), stamp = todayStr() + '|' + idx.byLine.size + '|' + JOB_CARDS.length;
+      if (PL_LINES && PL_STAMP === stamp && idx === PL_IDX) return PL_LINES;
+      PL_IDX = idx; PL_STAMP = stamp;
+      const today = todayStr(), out = [];
+      idx.byLine.forEach(r => {
+        const o = r.o, jc = r.jc, g = plGroupOf(o);
+        const f = effF(o), client = o.committedDeadline || null;
+        const F = f || (client ? addD(client, -DL_BUF) : null);
+        const basis = f ? 'factory' : client ? 'client' : 'none';
+        let reached = -1;
+        if (jc) (jc.stages || []).forEach(s => { const i = STAGE_SEQ.indexOf(s.key); if (i > reached && (s.startDateISO || s.endDateISO || s.supervisorSigned)) reached = i; });
+        let next = -1, nextBy = null, slack = null;
+        if (!r.packed && F){
+          next = reached + 1; while (next < 7 && g.days[next] == null) next++;
+          if (next < 7){ nextBy = addD(F, -g.days[next]); slack = dDiff(nextBy, today); }
+        }
+        const sh = jc && Array.isArray(jc.scanHistory) && jc.scanHistory.length ? jc.scanHistory[jc.scanHistory.length - 1].scannedAt : (jc ? jc.updatedAt || jc.createdAt : null);
+        const scanAge = sh ? dDiff(today, String(sh).slice(0, 10)) : null;
+        out.push({ r, o, jc, c:r.c, packed:r.packed, rm:r.rm, fabOk:!!(r.fab && r.fab.ok), group:g, F, basis, client, reached, next, nextBy, slack, scanAge,
+          poDate:poDateOf(o), qty:+(o.poQty || o.qty) || 0 });
+      });
+      return PL_LINES = out;
+    }
+    let PL_IDX = null;
+    const plOpen = () => plLines().filter(L => !L.packed);
+
+    // ---------------------------------------------------------------- render helpers
+    const plSlack = L => L.packed ? '<span class="pill good"><span class="dot"></span>Packed</span>'
+      : L.slack == null ? '<span class="cell-sub">No date</span>'
+      : L.slack < 0 ? `<span class="pill critical"><span class="dot"></span>${-L.slack} d late</span>`
+      : L.slack === 0 ? '<span class="pill warn"><span class="dot"></span>Start today</span>'
+      : L.slack <= 7 ? `<span class="pill warn"><span class="dot"></span>${L.slack} d</span>` : `<span class="pill good"><span class="dot"></span>${L.slack} d</span>`;
+    const plBasis = L => L.basis === 'factory' ? 'Factory date' : L.basis === 'client' ? `Client date − ${DL_BUF}` : 'No date agreed';
+    function plTimeline(L){
+      const today = todayStr();
+      return `<div class="pl-tl">${PL_STAGES.map((s, k) => {
+        const d = L.group.days[k];
+        if (d == null) return `<div class="pl-c pl-na" title="${xe(s.label)}: not needed for ${xe(L.group.name)}"><b>${PL_SHORT[k]}</b><span>not needed</span></div>`;
+        const by = L.F ? addD(L.F, -d) : null;
+        let cls = 'pl-later';
+        if (L.packed || k <= L.reached) cls = 'pl-done';
+        else if (by && by < today) cls = 'pl-late';
+        else if (k === L.next) cls = 'pl-next';
+        return `<div class="pl-c ${cls}" title="${xe(s.label)}${by ? ' — start by ' + fmtDate(by) : ''}"><b>${PL_SHORT[k]}</b><span>${by ? fmtDate(by).replace(/ \d{4}$/, '') : '—'}</span></div>`;
+      }).join('')}</div>`;
+    }
+
+    // ---------------------------------------------------------------- Order drill-down
+    function plDrill(){
+      const q = (state.plQ || '').trim().toLowerCase(), only = state.plOnly || 'all';
+      const bySo = {};
+      plOpen().forEach(L => { (bySo[L.o.so] = bySo[L.o.so] || []).push(L); });
+      let sos = Object.keys(bySo).map(so => {
+        const ls_ = bySo[so], h = DPI_BY_SO[so] || {};
+        const behind = ls_.filter(L => L.slack != null && L.slack < 0).length;
+        const dates = ls_.map(L => L.F).filter(Boolean).sort();
+        return { so, lines:ls_, customer:h.customer || ls_[0].o.customer || '', behind, last:dates.length ? dates[dates.length - 1] : null,
+          first:dates.length ? dates[0] : null, noDate:ls_.filter(L => !L.F).length, minSlack:Math.min.apply(null, ls_.map(L => L.slack == null ? 9999 : L.slack)) };
+      });
+      if (q) sos = sos.filter(s => s.so.toLowerCase().includes(q) || s.customer.toLowerCase().includes(q)
+        || s.lines.some(L => (L.o.po || '').toLowerCase().includes(q) || (L.o.article || '').toLowerCase().includes(q) || (L.o.sku || '').toLowerCase().includes(q) || (L.jc && String(L.jc.jobCardNumber || '').toLowerCase().includes(q))));
+      if (only === 'behind') sos = sos.filter(s => s.behind);
+      if (only === 'nodate') sos = sos.filter(s => s.noDate);
+      sos.sort((a, b) => a.minSlack - b.minSlack || (a.first || '9999').localeCompare(b.first || '9999'));
+      const show = state.plShow || 60, list = sos.slice(0, show);
+      const chip = (k, t, n) => `<button type="button" class="btn btn-sm ${only === k ? 'btn-primary' : ''}" data-pl-only="${k}">${t}${n != null ? ' · ' + n : ''}</button>`;
+      return `
+      <div class="card" style="padding:14px 18px;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <input id="plQ" class="input" type="search" placeholder="Search SO, PO, customer, article or job card" value="${xe(state.plQ || '')}" style="flex:1 1 260px;min-width:200px;">
+          ${chip('all', 'All open orders', null)}${chip('behind', 'Behind', null)}${chip('nodate', 'Missing a date', null)}
+        </div>
+        <div class="cell-sub" style="margin-top:8px;">${sos.length} sales orders with open MFPL factory lines, most urgent first. Open one to see each SKU's stage start-by dates against its job card.</div>
+      </div>
+      ${list.map(s => {
+        const open = state.plOpenSo === s.so;
+        return `<div class="card pl-so" style="margin-top:8px;">
+          <button type="button" class="pl-sohead" data-pl-so="${xe(s.so)}" aria-expanded="${open}">
+            <span class="pl-car">${open ? '▾' : '▸'}</span>
+            <span class="mono">${xe(s.so)}</span><span class="cell-primary">${xe(s.customer)}</span>
+            <span class="cell-sub">${s.lines.length} line${s.lines.length === 1 ? '' : 's'} · ${new Set(s.lines.map(L => L.o.po)).size} PO</span>
+            <span class="cell-sub">${s.last ? 'Last factory date ' + fmtDate(s.last) : 'No factory date'}</span>
+            ${s.behind ? `<span class="pill critical"><span class="dot"></span>${s.behind} behind</span>` : s.noDate === s.lines.length ? '<span class="pill warn"><span class="dot"></span>no dates</span>' : '<span class="pill good"><span class="dot"></span>on track</span>'}
+          </button>
+          ${open ? plSoBody(s) : ''}
+        </div>`; }).join('') || '<div class="card empty-note" style="margin-top:8px;padding:16px;">No orders match.</div>'}
+      ${sos.length > show ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm" data-pl-more="1">Show 60 more (${sos.length - show} left)</button></div>` : ''}
+      <div class="pl-legend"><span><i class="pl-done"></i>Done on the job card</span><span><i class="pl-next"></i>Next, not yet due</span><span><i class="pl-late"></i>Should have started</span><span><i class="pl-later"></i>Later</span><span><i class="pl-na"></i>Not needed for this product</span></div>`;
+    }
+    function plSoBody(s){
+      const pos = {}; s.lines.forEach(L => { (pos[L.o.po] = pos[L.o.po] || []).push(L); });
+      return `<div style="padding:0 16px 14px;">${Object.keys(pos).map(po => `
+        <div class="pl-po"><div class="cell-sub" style="margin:8px 0 4px;">PO <span class="mono">${xe(po)}</span>${pos[po][0].poDate ? ' · raised ' + fmtDate(pos[po][0].poDate) : ''}</div>
+        ${pos[po].map(L => `<div class="pl-line">
+          <div class="pl-info">
+            <div><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button> ${xCatPill(L.c)}</div>
+            <div class="cell-sub"><span class="mono">${xe(L.o.sku)}</span> · ${L.qty} pc · ${xe(L.group.name)}</div>
+            <div class="cell-sub">${L.F ? plBasis(L) + ': ' + fmtDate(L.F) : '<span style="color:var(--critical)">No factory or client date</span>'}</div>
+            <div class="cell-sub">${L.jc ? 'Job card ' + xe(L.jc.jobCardNumber) + (L.scanAge != null ? ' · scanned ' + (L.scanAge <= 0 ? 'today' : L.scanAge + ' d ago') : '') : '<span style="color:var(--critical)">No job card</span>'}</div>
+            <div style="margin-top:4px;">${plSlack(L)} ${L.next >= 0 && L.next < 7 && L.nextBy ? `<span class="cell-sub">next: ${PL_STAGES[L.next].label} by ${fmtDate(L.nextBy)}</span>` : ''}</div>
+          </div>
+          ${plTimeline(L)}
+        </div>`).join('')}</div>`).join('')}</div>`;
+    }
+
+    // ---------------------------------------------------------------- Data health
+    function plHealth(){
+      const open = plOpen(), n = open.length || 1;
+      const week = open.filter(L => L.jc);
+      const items = [
+        { t:'Factory date agreed', v:open.filter(L => L.basis === 'factory').length, d:open.length, who:'Factory proposes, sales agree (Order Deadlines)' },
+        { t:'Job card linked', v:open.filter(L => L.jc).length, d:open.length, who:'Factory (Job Card Station)' },
+        { t:'Job card scanned in the last 7 days', v:week.filter(L => L.scanAge != null && L.scanAge <= 7).length, d:week.length, who:'Factory supervisors' },
+        { t:'Raw material confirmed', v:open.filter(L => L.rm).length, d:open.length, who:'Factory (RM tick on the job card)' },
+        { t:'Fabric at the factory', v:open.filter(L => L.fabOk).length, d:open.length, who:'Supply (Furnishings Tag Station)' },
+      ];
+      const bar = (v, d) => { const p = d ? Math.round(v / d * 100) : 0, col = p >= 80 ? 'var(--good)' : p >= 50 ? 'var(--warn)' : 'var(--critical)';
+        return `<div class="pl-bar"><i style="width:${p}%;background:${col}"></i></div><span class="num pl-pct">${p}%</span>`; };
+      const fix = [
+        ['Factory', 'Propose a factory date', open.filter(L => L.basis !== 'factory').length],
+        ['Factory', 'Open and link a job card', open.filter(L => !L.jc).length],
+        ['Factory', 'Re-scan job cards not scanned for 7+ days', week.filter(L => L.scanAge == null || L.scanAge > 7).length],
+        ['Factory', 'Tick RM where it is in (C3, C4)', open.filter(L => L.c === 'C3' || L.c === 'C4').length],
+        ['Supply', 'Send fabric to the factory (C2, C3)', open.filter(L => L.c === 'C2' || L.c === 'C3').length],
+        ['Sales', 'Answer factory date proposals / set client dates', open.filter(L => !L.client).length],
+      ];
+      return `
+      <div class="card" style="padding:16px 20px;">
+        <div class="ac-title" style="font-size:16px;">How much of the plan can be trusted</div>
+        <div class="cell-sub">${open.length} open MFPL factory lines (PO raised, not packed). Green from 80%. Below that, Planning's dates and lists are partly guesses.</div>
+        <div style="margin-top:12px;">${items.map(i => `<div class="pl-hrow"><div><div class="cell-primary">${i.t}</div><div class="cell-sub">${i.who} · ${i.v} of ${i.d}</div></div>${bar(i.v, i.d)}</div>`).join('')}</div>
+      </div>
+      <div class="card table-wrap" style="margin-top:12px;">
+        <table class="grid-table"><thead><tr><th>Team</th><th>What to fill in</th><th class="num">Lines</th></tr></thead>
+        <tbody>${fix.map(f => `<tr><td>${f[0]}</td><td>${f[1]}</td><td class="num">${f[2]}</td></tr>`).join('')}</tbody></table>
+      </div>`;
+    }
+
+    // ---------------------------------------------------------------- Settings
+    function plSettings(){
+      const set = plSet(), admin = state.role === 'admin', open = plOpen();
+      const cnt = {}; open.forEach(L => { cnt[L.group.id] = (cnt[L.group.id] || 0) + 1; });
+      const rows = set.groups.concat([{ id:'', name:'Everything else', words:'', days:set.fallback, fixed:true }]);
+      const inp = (g, k) => { const v = g.days[k];
+        if (!admin) return v == null ? '<span class="cell-sub">Not needed</span>' : `${v}`;
+        return `<input class="input pl-day" type="number" min="0" max="365" inputmode="numeric" data-pl-g="${xe(g.id || '_')}" data-pl-k="${k}" value="${v == null ? '' : v}" placeholder="—" aria-label="${xe(g.name)} ${xe(PL_STAGES[k].label)}">`; };
+      const unmatched = {}; open.filter(L => !L.group.id).forEach(L => { const w = (L.o.article || L.o.sku || '').trim(); unmatched[w] = (unmatched[w] || 0) + 1; });
+      const um = Object.keys(unmatched).sort((a, b) => unmatched[b] - unmatched[a]).slice(0, 15);
+      const bad = rows.filter(g => { const d = g.days.filter(x => x != null); return d.some((x, i) => i && x > d[i - 1]); }).map(g => g.name);
+      return `
+      <div class="card" style="padding:16px 20px;">
+        <div class="ac-title" style="font-size:16px;">Stage start-by days, by product group</div>
+        <div class="cell-sub" style="max-width:820px;">Each stage must start this many days before the factory date. ${admin ? 'Leave a box empty when the product skips that stage (a table has no upholstery). ' : 'Only admin can change these. '}${set.placeholder ? '<b>These are placeholder numbers until an admin saves real ones.</b> ' : ''}Polishing 30, Factory QC 15 and Packing 7 are the days the delay-risk rule already uses.</div>
+        ${set.changedBy ? `<div class="cell-sub" style="margin-top:4px;">Last changed by ${xe(set.changedBy)} on ${fmtDT(set.changedAt)}</div>` : ''}
+      </div>
+      <div class="card table-wrap" style="margin-top:12px;">
+        <table class="grid-table pl-set"><thead><tr><th>Product group</th>${PL_STAGES.map(s => `<th>${xe(s.label)}</th>`).join('')}<th class="num">Open lines</th>${admin ? '<th></th>' : ''}</tr></thead>
+        <tbody>${rows.map(g => `<tr>
+          <td>${admin && !g.fixed ? `<input class="input" data-pl-name="${xe(g.id)}" value="${xe(g.name)}" style="width:13em;" aria-label="Group name"><input class="input" data-pl-words="${xe(g.id)}" value="${xe(g.words)}" style="width:16em;margin-top:4px;font-size:12px;" placeholder="words in the article name, comma separated" aria-label="Words for ${xe(g.name)}">`
+            : `<div class="cell-primary">${xe(g.name)}</div><div class="cell-sub">${g.fixed ? 'Articles that match no group' : 'Matches: ' + xe(g.words)}</div>`}</td>
+          ${PL_STAGES.map((s, k) => `<td>${inp(g, k)}</td>`).join('')}
+          <td class="num">${cnt[g.id] || 0}</td>
+          ${admin ? `<td>${g.fixed ? '' : `<button type="button" class="btn-text" data-pl-del="${xe(g.id)}">Remove</button>`}</td>` : ''}
+        </tr>`).join('')}</tbody></table>
+      </div>
+      ${bad.length ? `<div class="preview-banner" style="margin-top:12px;"><div><span class="pill critical"><span class="dot"></span>Check</span> In ${bad.map(xe).join(', ')}, a later stage starts before an earlier one.</div></div>` : ''}
+      ${admin ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;">
+        <button type="button" class="btn btn-primary" id="plSave">Save settings</button>
+        <button type="button" class="btn" id="plAdd">Add a product group</button>
+        <button type="button" class="btn" id="plReset">Back to placeholders</button>
+        <span class="cell-sub" id="plMsg" style="align-self:center;">${xe(state.plMsg || '')}</span></div>` : ''}
+      <div class="card" style="padding:14px 18px;margin-top:12px;">
+        <div class="cell-primary">Why the groups are matched by words</div>
+        <div class="cell-sub" style="max-width:820px;">The ERP's PO Summary has no product type column, so each article goes to the first group whose words appear in its name or code; the rest use "Everything else". The longer-term fix is a product type in the ERP export.</div>
+        ${um.length ? `<div class="cell-sub" style="margin-top:8px;">Most common articles in "Everything else": ${um.map(w => xe(w) + ' (' + unmatched[w] + ')').join(', ')}</div>` : ''}
+      </div>
+      ${set.log.length ? `<details class="card" style="padding:12px 18px;margin-top:12px;"><summary class="cell-primary" style="cursor:pointer;">Change log (${set.log.length})</summary>
+        <table class="grid-table" style="margin-top:8px;"><tbody>${set.log.slice().reverse().map(l => `<tr><td style="white-space:nowrap;">${fmtDT(l.at)}</td><td>${xe(l.by)}</td><td>${xe(l.what)}</td></tr>`).join('')}</tbody></table></details>` : ''}`;
+    }
+    // admin edits are kept in a draft (state.plDraft) until Save
+    function plDraft(){ if (!state.plDraft) state.plDraft = plClone((({ fallback, groups }) => ({ fallback, groups:groups.map(g => ({ id:g.id, name:g.name, words:g.words, days:g.days })) }))(plSet())); return state.plDraft; }
+    function plDiff(a, b){
+      const out = [], nm = g => g.name;
+      a.fallback.forEach((v, k) => { if (v !== b.fallback[k]) out.push('Everything else ' + PL_STAGES[k].label + ' ' + (v == null ? '—' : v) + '→' + (b.fallback[k] == null ? '—' : b.fallback[k])); });
+      b.groups.forEach(g => { const o = a.groups.find(x => x.id === g.id);
+        if (!o){ out.push('added ' + nm(g)); return; }
+        if (o.name !== g.name) out.push('renamed ' + o.name + '→' + g.name);
+        if (o.words !== g.words) out.push(g.name + ' words changed');
+        g.days.forEach((v, k) => { if (v !== o.days[k]) out.push(g.name + ' ' + PL_STAGES[k].label + ' ' + (o.days[k] == null ? '—' : o.days[k]) + '→' + (v == null ? '—' : v)); }); });
+      a.groups.forEach(g => { if (!b.groups.find(x => x.id === g.id)) out.push('removed ' + nm(g)); });
+      return out.join('; ');
+    }
+
+    // ---------------------------------------------------------------- page
+    const PL_TABS = [['drill', 'Order drill-down'], ['health', 'Data health'], ['settings', 'Settings']];
+    function plRender(){
+      try {
+        const tab = state.plTab || 'drill';
+        if (tab === 'settings' && state.role === 'admin'){ const d = plDraft(), set = plSet();
+          PL_CACHE = Object.assign({}, set, { fallback:d.fallback, groups:d.groups.map(g => Object.assign({}, g, { re:plWordsRe(g.words) })) }); PL_LINES = null; }
+        const body = tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
+        if (tab === 'settings' && state.role === 'admin'){ PL_CACHE = null; PL_LINES = null; }
+        return `<div class="pl-tabs" role="tablist">${PL_TABS.map(([k, t]) => `<button type="button" role="tab" class="btn btn-sm ${tab === k ? 'btn-primary' : ''}" data-pl-tab="${k}" aria-selected="${tab === k}">${t}</button>`).join('')}</div>
+          <div class="cell-sub" style="margin:0 0 12px;">Plans backward from the factory date: each stage has a start-by day set in Settings. Progress comes from the job card. Read-only; nothing here changes an order.</div>` + body;
+      } catch(e){ console.error('planning', e); return `<div class="card empty-note" style="padding:16px;">Planning could not be drawn: ${xe(e.message)}</div>`; }
+    }
+    window.__plan = { render:plRender, lines:plLines, settings:() => plSet() };
+
+    ICONS.plan = '<rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.500h17M8 3v4M16 3v4M7.500 13h3M7.500 16.500h6" stroke-linecap="round"/>';
+    const at = NAV.findIndex(n => n.id === 'warehousetag');
+    NAV.splice(at < 0 ? NAV.length : at + 1, 0, { id:'planning', label:'Planning', icon:'plan' });
+    // Menu visibility: factory and supply by default; admin can change it under User Permissions › Menu visibility.
+    const PL_VIS = { sales:false, supply:true, production:true, accounts:false };
+    const plVis = () => { const v = state.permissions.visibility; if (!v.planning) v.planning = Object.assign({}, PL_VIS); return v.planning; };
+    const _cv = canViewSection;
+    canViewSection = function(id, role){ if (id !== 'planning') return _cv.apply(this, arguments); const v = plVis(); return role === 'admin' || !!v[role]; };
+    const _ce = canEditSection;
+    canEditSection = function(id){ return id === 'planning' ? true : _ce.apply(this, arguments); };   // read-only screens: no "view" tag
+    const _pm = permMatrixRows;
+    permMatrixRows = function(){ return _pm.apply(this, arguments).filter(n => n.id !== 'planning'); };   // nothing to edit (Settings is admin-only)
+
+    const st = document.createElement('style');
+    st.textContent = '.pl-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}'
+      + '.pl-sohead{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;width:100%;text-align:left;background:none;border:0;padding:12px 16px;cursor:pointer;font:inherit;color:inherit;min-height:44px}'
+      + '.pl-car{color:var(--ink-faint)}.pl-line{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2.2fr);gap:12px;padding:10px 0;border-top:1px solid var(--line)}'
+      + '.pl-tl{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;align-self:center}'
+      + '.pl-c{border-radius:6px;padding:4px 4px;text-align:center;font-size:11.5px;line-height:1.25;min-width:0}.pl-c b{display:block;font-weight:600;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pl-c span{white-space:nowrap}'
+      + '.pl-done{background:var(--good-tint);color:var(--good)}.pl-next{background:var(--domain-prod,#5C3E7D);color:#fff}.pl-late{background:var(--critical-tint);color:var(--critical)}.pl-later{background:var(--surface-sunken);color:var(--ink-soft)}.pl-na{background:transparent;color:var(--ink-faint);border:1px dashed var(--line)}'
+      + '.pl-legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;color:var(--ink-soft);margin-top:12px}.pl-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}'
+      + '.pl-hrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) 3.5em;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}'
+      + '.pl-bar{height:16px;background:var(--surface-sunken);border-radius:4px;overflow:hidden}.pl-bar i{display:block;height:100%}.pl-pct{text-align:right;font-weight:600}'
+      + '.pl-day{width:4.2em}.pl-set td{vertical-align:top}'
+      + '@media(max-width:720px){.pl-line{grid-template-columns:minmax(0,1fr)}.pl-tl{grid-template-columns:repeat(4,minmax(0,1fr))}.pl-hrow{grid-template-columns:minmax(0,1fr) 3.5em}.pl-hrow .pl-bar{grid-column:1/-1;grid-row:2}}';
+    document.head.appendChild(st);
+
+    const _go = goTo;
+    goTo = function(id){ if (id === 'planning'){ state.plDraft = null; state.plMsg = ''; } return _go.apply(this, arguments); };
+
+    const _ra = renderAll;
+    renderAll = function(){
+      const r = _ra.apply(this, arguments);
+      try { if (state.module === 'planning') plWire(); } catch(e){ console.error('planning', e); }
+      return r;
+    };
+    function rer(){ renderAll(); }
+    function plWire(){
+      const c = document.getElementById('content'); if (!c) return;
+      c.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.plTab = b.dataset.plTab; state.plMsg = ''; rer(); }));
+      c.querySelectorAll('[data-pl-only]').forEach(b => b.addEventListener('click', () => { state.plOnly = b.dataset.plOnly; state.plShow = 60; rer(); }));
+      c.querySelectorAll('[data-pl-so]').forEach(b => b.addEventListener('click', () => { state.plOpenSo = state.plOpenSo === b.dataset.plSo ? null : b.dataset.plSo; rer(); }));
+      c.querySelectorAll('[data-pl-more]').forEach(b => b.addEventListener('click', () => { state.plShow = (state.plShow || 60) + 60; rer(); }));
+      const q = c.querySelector('#plQ');
+      if (q){ let t = null; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { state.plQ = q.value; state.plShow = 60; rer(); const n = document.getElementById('plQ'); if (n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); }); }
+      if (state.role !== 'admin' || (state.plTab || 'drill') !== 'settings') return;
+      const d = plDraft(), grp = id => id === '_' ? { days:d.fallback } : d.groups.find(g => g.id === id);
+      c.querySelectorAll('[data-pl-k]').forEach(i => i.addEventListener('change', () => {
+        const g = grp(i.dataset.plG); if (!g) return; const v = i.value.trim();
+        g.days[+i.dataset.plK] = v === '' ? null : Math.max(0, Math.min(365, Math.round(+v || 0))); state.plMsg = 'Not saved yet'; rer(); }));
+      c.querySelectorAll('[data-pl-name]').forEach(i => i.addEventListener('change', () => { const g = grp(i.dataset.plName); if (g){ g.name = i.value.trim() || g.name; state.plMsg = 'Not saved yet'; rer(); } }));
+      c.querySelectorAll('[data-pl-words]').forEach(i => i.addEventListener('change', () => { const g = grp(i.dataset.plWords); if (g){ g.words = i.value; state.plMsg = 'Not saved yet'; rer(); } }));
+      c.querySelectorAll('[data-pl-del]').forEach(b => b.addEventListener('click', () => { d.groups = d.groups.filter(g => g.id !== b.dataset.plDel); state.plMsg = 'Not saved yet'; rer(); }));
+      const add = c.querySelector('#plAdd'); if (add) add.addEventListener('click', () => {
+        d.groups.push({ id:'g' + Date.now().toString(36), name:'New group', words:'', days:d.fallback.slice() }); state.plMsg = 'Not saved yet'; rer(); });
+      const reset = c.querySelector('#plReset'); if (reset) reset.addEventListener('click', () => {
+        const p = plClone(PL_DEFAULT); d.fallback = p.fallback; d.groups = p.groups; state.plMsg = 'Placeholders put back. Not saved yet'; rer(); });
+      const save = c.querySelector('#plSave'); if (save) save.addEventListener('click', () => {
+        const old = plSet(), who = actingUserName();
+        const what = plDiff({ fallback:old.fallback, groups:old.groups }, d) || 'saved without changes';
+        const v = { fallback:d.fallback.slice(), groups:d.groups.map(g => ({ id:g.id, name:g.name, words:g.words, days:g.days.slice() })),
+          changedBy:who, changedAt:nowIso(), log:(old.log || []).concat([{ at:nowIso(), by:who, what }]).slice(-60) };
+        ls.set(PL_KEY, v); PL_CACHE = null; PL_LINES = null; state.plDraft = null; state.plMsg = 'Saved'; rer(); });
+    }
+  } catch(e){ console.error('planning block', e); }
+})();
 
 // ---------------------------------------------------------------- Assistant panel hook (JK, 13 Nov 2026)
 // The assistant itself lives in /assistant.html + /assistant.js (separate files). This block only:
