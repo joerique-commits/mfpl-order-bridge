@@ -1172,6 +1172,12 @@ OB.uploadData = async function(file, redraw){
 // Admin Uploads > Daily exports: the ERP .xlsx exports are kept online (newest copy of each) and the data
 // file is rebuilt from them in this browser by OBBuild (a port of build_from_folder.py).
 OB.exp = { meta:null, metaLoaded:false, picked:[], busy:false, msg:'', kind:'' };
+// Stale-page guard (7 Dec 2026): remember which version of this page was opened (its ETag, an MD5 of the
+// file), and refuse to publish data from a tab opened before a newer version went live. A tab left open
+// across an update would otherwise build the data with the old rules.
+OB.pageTag = null;
+function pageTagNow(){ return fetch(location.pathname, { method:'HEAD', cache:'no-store' }).then(function(r){ return r.ok ? (r.headers.get('etag') || r.headers.get('last-modified')) : null; }).catch(function(){ return null; }); }
+pageTagNow().then(function(t){ OB.pageTag = t; });
 OB.expLoadMeta = async function(redraw){
   if (OB.exp.metaLoading) return; OB.exp.metaLoading = true;
   try { OB.exp.meta = ((await api('/api/exports', { cache:'no-store' })) || {}).meta || { slots:{} }; OB.exp.metaLoaded = true; }
@@ -1203,6 +1209,8 @@ OB.expPublish = async function(redraw, opt){
   if (ex.busy) return;
   ex.busy = true; redraw();
   try {
+    if (OB.pageTag){ var tagNow = await pageTagNow();
+      if (tagNow && tagNow !== OB.pageTag) throw new Error('Order Bridge has been updated since this page was opened. Reload the page (Ctrl+Shift+R), then publish again. Nothing was published.'); }
     // rebuild: no new files, just the stored exports again (Keep SOs changed)
     var use = rebuild ? [] : (ex.picked || []).filter(function(p){ return p.info.slot && !p.dup; });
     if (!rebuild && !use.length) throw new Error('None of the chosen files is a recognised export.');
