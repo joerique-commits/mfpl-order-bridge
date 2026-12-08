@@ -16626,7 +16626,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
 // card's stages, and readiness C0-C4. Plans backward: each stage has a "start by" day = factory date minus N days, where N
 // comes from Planning › Settings and can differ by product group (a table has no upholstery). Progress is read forward
 // from the job card. Its only saved record is ob_plan_settings (admin edits it). Step 1 = Order drill-down, Data health,
-// Settings. Step 2 (8 Dec) adds Month forecast and Achieved, with values for named people only. If any of it fails, the rest of Order Bridge carries on.
+// Settings. Step 2 (8 Dec) adds Month forecast and Achieved, with values for named people only. Step 3 adds Easy wins and Batch. If any of it fails, the rest of Order Bridge carries on.
 (function(){
   try {
     const PL_KEY = 'ob_plan_settings';
@@ -17025,6 +17025,93 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         ls.set(PV_KEY, { people, changedBy:actingUserName(), changedAt:nowIso() }); state.pvDraft = null; state.pvMsg = 'Saved'; renderAll(); });
     }
 
+    // ---------------------------------------------------------------- Step 3 (JK, 8 Dec 2026): Easy wins and Batch suggestions
+    // Easy wins: open MFPL POs ranked by how little is left to finish the whole PO. Work left on a line = the days its next
+    // stage needs before the factory date (Settings), so the PO needs the longest of its lines (lines run side by side).
+    // A PO is "blocked" while a line has no job card, RM is not confirmed, or fabric is missing for a line still to be upholstered.
+    // Batch: lines of the exact same article code whose Pre Frame has not started and whose Pre Frame start-by days fall within
+    // 21 days of the earliest one; carpentry (Pre Frame + Post Frame) only. The earliest line keeps its date, the others are
+    // pulled forward to it, so no order is delayed. Internal (IDC) stock lines join a batch as filler.
+    const PL_BATCH_DAYS = 21;
+    const plLeft = L => { if (L.packed) return 0; let k = L.next >= 0 ? L.next : L.reached + 1; while (k < 7 && L.group.days[k] == null) k++; return k < 7 ? L.group.days[k] : 0; };
+    function plBlocks(L){
+      if (L.packed) return [];
+      const b = [];
+      if (!L.jc) b.push('no job card');
+      else if (!L.rm) b.push('RM not confirmed');
+      if (!L.fabOk && L.group.days[4] != null && L.reached < 4) b.push('fabric not at factory');
+      return b;
+    }
+    const plStock = o => { const h = DPI_BY_SO[o.so]; return !h || !!h.ic; };
+    function plEasy(){
+      const money = plMoney(), hz = +(state.plHz || 7), today = todayStr();
+      const by = {}; plLines().forEach(L => { (by[L.o.po] = by[L.o.po] || []).push(L); });
+      let pos = Object.keys(by).map(po => {
+        const all = by[po], open = all.filter(L => !L.packed); if (!open.length) return null;
+        const left = Math.max(...open.map(plLeft)), blocks = {}; open.forEach(L => plBlocks(L).forEach(t => { blocks[t] = (blocks[t] || 0) + 1; }));
+        const F = open.map(L => L.F).filter(Boolean).sort().pop() || null, m = plSum(open), h = DPI_BY_SO[open[0].o.so] || {};
+        return { po, so:open[0].o.so, customer:h.customer || open[0].o.customer || '', stock:plStock(open[0].o), all, open, left, blocks, nBlock:Object.keys(blocks).length, F, m,
+          slack:F ? dDiff(F, today) : null, doneLines:all.length - open.length };
+      }).filter(Boolean);
+      const fits = pos.filter(p => !p.nBlock && p.left <= hz).sort((a, b) => a.left - b.left || a.m.qty - b.m.qty || (a.F || '9999').localeCompare(b.F || '9999'));
+      const almost = pos.filter(p => p.nBlock && p.left <= hz).sort((a, b) => a.nBlock - b.nBlock || a.left - b.left);
+      const th = money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : '';
+      const row = p => `<tr class="clickable" data-pl-goso="${xe(p.so)}">
+        <td><span class="mono">${xe(p.po)}</span><div class="cell-sub">SO ${xe(p.so)}</div></td>
+        <td>${xe(p.customer)}${p.stock ? '<div class="cell-sub">Stock order</div>' : ''}</td>
+        <td class="num">${p.open.length} of ${p.all.length}<div class="cell-sub">${p.m.qty} pc</div></td>
+        <td>${p.open.slice(0, 3).map(L => `<div>${xe(L.o.article || L.o.sku)} <span class="cell-sub">${L.jc ? (L.reached < 0 ? 'not started' : 'at ' + xe(PL_SHORT[L.reached])) : 'no job card'}</span></div>`).join('')}${p.open.length > 3 ? `<div class="cell-sub">+ ${p.open.length - 3} more</div>` : ''}</td>
+        <td class="num">${p.left} d</td>
+        <td>${p.F ? fmtDate(p.F) + (p.slack < 0 ? `<div class="cell-sub" style="color:var(--critical)">${-p.slack} d late</div>` : '') : '—'}</td>
+        <td>${p.nBlock ? Object.keys(p.blocks).map(t => `<div class="cell-sub" style="color:var(--critical)">${p.blocks[t]} × ${t}</div>`).join('') : '<span class="pill good"><span class="dot"></span>clear</span>'}</td>
+        ${money ? `<td class="num">${plL(p.m.cp)}</td><td class="num">${p.stock ? '—' : plL(p.m.flush)}</td>` : ''}</tr>`;
+      const tbl = rows => rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>PO</th><th>Customer</th><th class="num">Lines left</th><th>Where they are</th><th class="num">Work left</th><th>Factory date</th><th>Blockers</th>${th}</tr></thead><tbody>${rows.slice(0, 100).map(row).join('')}</tbody></table></div>${rows.length > 100 ? '<div class="cell-sub" style="margin-top:6px;">First 100 shown.</div>' : ''}`
+        : '<div class="card empty-note" style="padding:16px;">None.</div>';
+      const sum = rs => rs.reduce((a, p) => a + p.m.qty, 0);
+      return `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">${[[7, 'This week'], [14, 'Two weeks'], [30, 'This month']].map(([d, t]) => `<button type="button" class="btn btn-sm ${hz === d ? 'btn-primary' : ''}" data-pl-hz="${d}">${t}</button>`).join('')}
+        <span class="cell-sub">Whole POs that need ${hz} days of work or less to finish.</span></div>
+      <div class="cell-primary" style="margin:4px 0 6px;">Can finish: ${fits.length} PO${fits.length === 1 ? '' : 's'}, ${sum(fits)} pieces${money && fits.length ? ' · ' + plL(fits.reduce((a, p) => a + p.m.cp, 0)) + ' PO value · ' + plL(fits.reduce((a, p) => a + (p.stock ? 0 : p.m.flush), 0)) + ' flush out' : ''}</div>
+      ${tbl(fits)}
+      <div class="cell-primary" style="margin:16px 0 6px;">Could finish once unblocked: ${almost.length} PO${almost.length === 1 ? '' : 's'}</div>
+      ${tbl(almost)}
+      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Smallest amount of work left first. "Work left" is the longest of the PO's open lines: the days its next stage needs before the factory date, from Settings. These are planning estimates, not measured times. Finishing these early must not push back what Today and Week list say is behind. Click a row to open the order.</div>`;
+    }
+
+    function plBatch(){
+      const today = todayStr(), win = PL_BATCH_DAYS;
+      const cand = plOpen().filter(L => L.reached < 0 && L.F && L.group.days[0] != null).map(L => Object.assign(L, { pfBy:addD(L.F, -L.group.days[0]) }));
+      const by = {}; cand.forEach(L => { (by[L.o.sku] = by[L.o.sku] || []).push(L); });
+      const batches = [];
+      Object.keys(by).forEach(code => {
+        const ls_ = by[code].slice().sort((a, b) => a.pfBy.localeCompare(b.pfBy));
+        let i = 0;
+        while (i < ls_.length){
+          const a = ls_[i], grp = [a]; let j = i + 1;
+          while (j < ls_.length && dDiff(ls_[j].pfBy, a.pfBy) <= win){ grp.push(ls_[j]); j++; }
+          if (grp.length > 1 && new Set(grp.map(L => L.o.po)).size > 1) batches.push({ code, article:a.o.article || code, lines:grp, start:a.pfBy, qty:grp.reduce((s, L) => s + L.qty, 0) });
+          i = j;
+        }
+      });
+      batches.sort((a, b) => a.start.localeCompare(b.start) || b.qty - a.qty);
+      const nl = batches.reduce((s, b) => s + b.lines.length, 0);
+      return `
+      <div class="preview-banner" style="margin-bottom:10px;"><div>Same exact article code, Pre Frame not started yet, Pre Frame start-by dates within ${win} days of each other. Batch the <b>carpentry</b> only (Pre Frame and Post Frame), on the earliest line's date. The earliest order keeps its date and the others start early, so nothing is delayed. After carpentry each line follows its own order's dates. Stock orders (IDC) can fill a batch.</div></div>
+      <div class="cell-primary" style="margin-bottom:6px;">${batches.length} batch${batches.length === 1 ? '' : 'es'} found, covering ${nl} lines</div>
+      ${batches.slice(0, 60).map(b => `<div class="card" style="padding:12px 16px;margin-top:8px;">
+        <div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;">
+          <span class="cell-primary">${xe(b.article)}</span><span class="mono cell-sub">${xe(b.code)}</span>
+          <span class="pill ${b.start < today ? 'critical' : 'good'}"><span class="dot"></span>${b.qty} pc · start ${b.start < today ? 'now (' + dDiff(today, b.start) + ' d late)' : 'by ' + fmtDate(b.start)}</span>
+          <span class="cell-sub">${b.lines.length} lines on ${new Set(b.lines.map(L => L.o.po)).size} POs</span></div>
+        <div class="table-wrap" style="margin-top:6px;"><table class="grid-table"><thead><tr><th>SO / PO</th><th>Customer</th><th class="num">Pieces</th><th>Own Pre Frame start-by</th><th>Factory date</th><th>Ready</th></tr></thead><tbody>
+          ${b.lines.map((L, k) => { const h = DPI_BY_SO[L.o.so] || {}, early = dDiff(L.pfBy, b.start);
+            return `<tr><td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}</div></td><td>${xe(h.customer || L.o.customer || '')}${plStock(L.o) ? '<div class="cell-sub">Stock order, filler</div>' : ''}</td>
+            <td class="num">${L.qty}</td><td>${fmtDate(L.pfBy)}${k ? `<div class="cell-sub">${early} d early</div>` : '<div class="cell-sub">sets the date</div>'}</td><td>${fmtDate(L.F)}</td>
+            <td>${xCatPill(L.c)}${!L.jc ? '<div class="cell-sub" style="color:var(--critical)">no job card</div>' : !L.rm ? '<div class="cell-sub" style="color:var(--critical)">RM not confirmed</div>' : ''}</td></tr>`; }).join('')}
+        </tbody></table></div></div>`).join('') || '<div class="card empty-note" style="padding:16px;">No batches right now: no article code has two or more lines on different POs within the window.</div>'}
+      ${batches.length > 60 ? '<div class="cell-sub" style="margin-top:6px;">First 60 shown.</div>' : ''}`;
+    }
+
     // ---------------------------------------------------------------- Settings
     function plSettings(){
       const set = plSet(), admin = state.role === 'admin', open = plOpen();
@@ -17081,13 +17168,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     }
 
     // ---------------------------------------------------------------- page
-    const PL_TABS = [['today', 'Today'], ['week', 'Week list'], ['month', 'Month forecast'], ['achieved', 'Achieved'], ['drill', 'Order drill-down'], ['board', 'Stage board'], ['health', 'Data health'], ['settings', 'Settings']];
+    const PL_TABS = [['today', 'Today'], ['week', 'Week list'], ['month', 'Month forecast'], ['achieved', 'Achieved'], ['easy', 'Easy wins'], ['batch', 'Batch'], ['drill', 'Order drill-down'], ['board', 'Stage board'], ['health', 'Data health'], ['settings', 'Settings']];
     function plRender(){
       try {
         const tab = state.plTab || 'today';
         if (tab === 'settings' && state.role === 'admin'){ const d = plDraft(), set = plSet();
           PL_CACHE = Object.assign({}, set, { fallback:d.fallback, groups:d.groups.map(g => Object.assign({}, g, { re:plWordsRe(g.words) })) }); PL_LINES = null; }
-        const body = tab === 'today' ? plToday() : tab === 'week' ? plWeek() : tab === 'month' ? plMonth() : tab === 'achieved' ? plAchieved() : tab === 'board' ? plBoard() : tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
+        const body = tab === 'today' ? plToday() : tab === 'week' ? plWeek() : tab === 'month' ? plMonth() : tab === 'achieved' ? plAchieved() : tab === 'easy' ? plEasy() : tab === 'batch' ? plBatch() : tab === 'board' ? plBoard() : tab === 'health' ? plHealth() : tab === 'settings' ? plSettings() : plDrill();
         if (tab === 'settings' && state.role === 'admin'){ PL_CACHE = null; PL_LINES = null; }
         return `<div class="pl-tabs" role="tablist">${PL_TABS.map(([k, t]) => `<button type="button" role="tab" class="btn btn-sm ${tab === k ? 'btn-primary' : ''}" data-pl-tab="${k}" aria-selected="${tab === k}">${t}</button>`).join('')}</div>
           <div class="cell-sub" style="margin:0 0 12px;">Plans backward from the factory date: each stage has a start-by day set in Settings. Progress comes from the job card. Read-only; nothing here changes an order.</div>` + body;
@@ -17150,6 +17237,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       c.querySelectorAll('[data-pl-ach]').forEach(b => b.addEventListener('click', () => { state.plAch = b.dataset.plAch; rer(); }));
       c.querySelectorAll('[data-pl-aby]').forEach(b => b.addEventListener('click', () => { state.plAby = b.dataset.plAby; rer(); }));
       c.querySelectorAll('[data-pl-goso]').forEach(b => b.addEventListener('click', () => { state.plTab = 'drill'; state.plQ = b.dataset.plGoso; state.plOpenSo = b.dataset.plGoso; state.plOnly = 'all'; rer(); window.scrollTo(0, 0); }));
+      c.querySelectorAll('[data-pl-hz]').forEach(b => b.addEventListener('click', () => { state.plHz = +b.dataset.plHz; rer(); }));
       c.querySelectorAll('[data-pl-bucket]').forEach(b => b.addEventListener('click', () => { state.plBucket = +b.dataset.plBucket; rer(); }));
       const gs = c.querySelector('#plGroup'); if (gs) gs.addEventListener('change', () => { state.plGroup = gs.value; rer(); });
       const q = c.querySelector('#plQ');
