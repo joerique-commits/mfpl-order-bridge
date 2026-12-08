@@ -17183,8 +17183,9 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     window.__plan = { render:plRender, lines:plLines, settings:() => plSet() };
 
     ICONS.plan = '<rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.500h17M8 3v4M16 3v4M7.500 13h3M7.500 16.500h6" stroke-linecap="round"/>';
-    const at = NAV.findIndex(n => n.id === 'warehousetag');
-    NAV.splice(at < 0 ? NAV.length : at + 1, 0, { id:'planning', label:'Order Planning', icon:'plan' });
+    // JK 8 Dec: between Order Deadlines and Payables & Flushout
+    const at = NAV.findIndex(n => n.id === 'payables'), dl = NAV.findIndex(n => n.id === 'deadlines');
+    NAV.splice(at >= 0 ? at : dl >= 0 ? dl + 1 : NAV.length, 0, { id:'planning', label:'Order Planning', icon:'plan' });
     // Menu visibility: factory and supply by default; admin can change it under User Permissions › Menu visibility.
     const PL_VIS = { sales:false, supply:true, production:true, accounts:false };
     const plVis = () => { const v = state.permissions.visibility; if (!v.planning) v.planning = Object.assign({}, PL_VIS); return v.planning; };
