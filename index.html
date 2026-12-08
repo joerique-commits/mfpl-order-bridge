@@ -10743,7 +10743,7 @@ extraWiring.push(() => {
 });
 
 // ---------------------------------------------------------------- Warehouse Tag Station — Intake + tag print
-const whDraft = () => (state.xWh = state.xWh || { po:'', sku:'', packets:'', install:null });
+const whDraft = () => (state.xWh = state.xWh || { po:'', sku:'', packets:'', install:null, note:'' });
 // Installation tick: carried forward from the last piece of the same SKU on the same PO, so identical pieces aren't re-decided.
 const whInstallDefault = (po, sku) => { const t = WAREHOUSE_TAGS.filter(x => x.po === po && x.sku === sku).sort((a,b) => (b.packedAt || '').localeCompare(a.packedAt || ''))[0]; return t ? !!t.installRequired : false; };
 const whInstallHint = (so, name) => { const h = installHintFor(name); const ic = so ? soInstallCharge(so) : []; return [h && `this looks like a ${h}`, ic.length && 'the SO has an installation charge (' + ic[0] + ')'].filter(Boolean).join(' and '); };
@@ -10754,6 +10754,22 @@ function whSeqInfo(po, sku){
   let next = 0; for (let n = 1; n <= total; n++){ if (!used.has(n)){ next = n; break; } }
   return { a, total, used, next, fractional: a ? a.qty !== Math.round(a.qty) : false };
 }
+// Notes on a warehouse tag (JK, 8 Dec): optional, typed by the factory at Intake. If filled in: 3+ words, at most 200 characters.
+// Factory and admin can change it until the piece is dispatched. Shown in Recent tags, the Warehouse log and its CSV, and when a
+// tag is scanned or looked up at Dispatch and Receipt. Never on the printed tag, challan or packing list.
+const WH_NOTE_MAX = 200;
+const whNoteClean = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+function whNoteErr(v){ v = whNoteClean(v); if (!v) return ''; if (v.length > WH_NOTE_MAX) return 'Keep the note to ' + WH_NOTE_MAX + ' characters (now ' + v.length + ').'; if (v.split(' ').length < 3) return 'Write at least 3 words, or leave the note empty.'; return ''; }
+const whNoteCanEdit = t => !!t && ['production', 'admin'].includes(state.role) && warehouseTagStatus(t) === 'awaiting_dispatch';
+const whNoteLine = t => t && t.note ? `<div class="cell-sub x-wh-note" style="color:var(--ink);margin-top:3px;white-space:normal;"><b>Note:</b> ${xe(t.note)}</div>` : '';
+function whNoteCell(t){
+  state.xWhNoteErr = state.xWhNoteErr || {};
+  const by = t.noteEditedBy ? `<div class="cell-sub">changed by ${xe(t.noteEditedBy)}</div>` : '';
+  if (!whNoteCanEdit(t)) return `<div style="max-width:240px;white-space:normal;">${t.note ? xe(t.note) : '—'}</div>${by}`;
+  const err = state.xWhNoteErr[t.id];
+  return `<textarea data-xwh-note="${xe(t.id)}" rows="2" maxlength="${WH_NOTE_MAX}" placeholder="Add a note (optional)" style="width:200px;font-size:12.5px;">${xe(t.note || '')}</textarea>${err ? `<div class="cell-sub" style="color:var(--critical);">${xe(err)}</div>` : ''}${by}`;
+}
+const whNoteCsv = v => /^[=+\-@]/.test(v || '') ? "'" + v : (v || '');   // a note starting with = + - @ must not run as a spreadsheet formula
 function whTagFieldsHtml(t){
   return `<div class="row"><span class="k">PO Number</span><span class="v">${t.po || '—'}</span></div>
     <div class="row"><span class="k">SKU Code</span><span class="v">${xe(t.sku || '—')}</span></div>
@@ -10780,7 +10796,9 @@ renderWarehouseIntake = function(){
   const customer = poOk ? ((seq && seq.a && seq.a.customer) || poCustomer(d.po)) : '';
   const packets = parseInt(d.packets, 10);
   const qcB = d.sku ? xQcBlocks(d.po, d.sku) : null;
-  const canSubmit = poOk && seq && seq.next && packets > 0 && !qcB;
+  const baseOk = !!(poOk && seq && seq.next && packets > 0 && !qcB);
+  const noteErr = whNoteErr(d.note);
+  const canSubmit = baseOk && !noteErr;
   const inst = d.sku ? (d.install == null ? whInstallDefault(d.po, d.sku) : d.install) : false;
   const hint = d.sku && seq && seq.a ? whInstallHint(so, seq.a.name) : '';
   const preview = { po: poOk ? d.po : '', sku: d.sku, article: seq && seq.a ? seq.a.name : '', seq: seq ? seq.next : 0, seqTotal: seq ? seq.total : 0, packets: packets > 0 ? packets : '', so, customer, installRequired:inst };
@@ -10809,7 +10827,10 @@ renderWarehouseIntake = function(){
         ${seq && seq.used.size && seq.next ? `<div class="cell-sub" style="margin-top:8px;">Already tagged: ${[...seq.used].sort((a,b)=>a-b).join(', ')} of ${seq.total}.</div>` : ''}
         ${seq && seq.fractional ? `<div class="cell-sub" style="color:var(--warn);margin-top:4px;">PO qty is ${seq.a.qty} ${xe(seq.a.uom)} — not a whole number of pieces; the sequence uses ${seq.total}.</div>` : ''}
         ${qcB ? '<div class="cell-sub" style="color:var(--critical);margin-top:8px;">Warehouse tags can be made once the QC report is ticked (Order Deadlines) and the job card shows packing done. Now: ' + xe(xQcWhy(qcB)) + '.</div>' : ''}
-        <button class="btn btn-primary" id="x_wh_submit" style="margin-top:14px;" ${canSubmit?'':'disabled'}>Generate tag &amp; log intake</button>
+        <div class="field" style="margin-top:12px;"><label>Notes <span class="opt">(optional)</span></label>
+          <textarea id="x_wh_note" rows="3" maxlength="${WH_NOTE_MAX}" placeholder="Anything the warehouse should know about this piece, e.g. one leg packed separately in packet 2">${xe(d.note || '')}</textarea>
+          <div class="cell-sub" style="display:flex;justify-content:space-between;gap:10px;"><span id="x_wh_note_msg" style="${noteErr ? 'color:var(--critical);' : ''}">${noteErr ? xe(noteErr) : 'At least 3 words if you add one. Shown when the tag is scanned and in the log, not printed on the tag.'}</span><span id="x_wh_note_count" style="white-space:nowrap;">${whNoteClean(d.note).length} / ${WH_NOTE_MAX}</span></div></div>
+        <button class="btn btn-primary" id="x_wh_submit" data-base-ok="${baseOk ? 1 : 0}" style="margin-top:14px;" ${canSubmit?'':'disabled'}>Generate tag &amp; log intake</button>
       </div>
       <div class="wts-preview"><div class="card" style="padding:20px 22px;">
         <div class="ac-title" style="margin-bottom:2px;">Tag preview</div><div class="ac-sub" style="margin-bottom:14px;">What gets printed. It updates as you fill in the form.</div>
@@ -10820,15 +10841,16 @@ renderWarehouseIntake = function(){
     </div>
     <div class="group-label" style="margin-top:22px;">Recent tags</div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th></th><th>Tag</th><th>PO / Article</th><th>Sequence</th><th>Packets</th><th>SO / Client</th><th>Installation</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th></th><th>Tag</th><th>PO / Article</th><th>Sequence</th><th>Packets</th><th>SO / Client</th><th>Installation</th><th>Note</th><th>Status</th><th></th></tr></thead>
       <tbody>${WAREHOUSE_TAGS.length ? WAREHOUSE_TAGS.slice().sort((a,b) => b.packedAt.localeCompare(a.packedAt)).slice(0, 12).map(t => `<tr>
         <td>${renderQR(t.tagNo)}</td><td class="mono">${t.tagNo}</td>
         <td><div class="cell-primary">${xe(t.article)}</div><div class="cell-sub">${t.po} · ${xe(t.sku)}</div></td>
         <td class="num">${t.seq ? t.seq + ' of ' + t.seqTotal : t.qty + ' ' + t.uom}</td><td class="num">${state.role === 'production' ? `<input type="number" min="1" data-xwh-packets="${t.id}" value="${t.packets || ''}" style="width:72px;text-align:right;" title="Edit packets (factory only)">${t.packetsEditedBy ? `<div class="cell-sub">edited by ${xe(t.packetsEditedBy)}</div>` : ''}` : (t.packets || '—')}</td>
         <td><div class="cell-primary">${t.so || '—'}</div><div class="cell-sub">${xe(t.customer || '')}</div></td>
         <td>${['production','supply','admin'].includes(state.role) ? `<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" style="width:auto;margin:0;" data-xwh-install="${t.id}" ${t.installRequired ? 'checked' : ''}> Needs installation</label>` : (t.installRequired ? 'Needs installation' : '—')}${t.installChangedBy ? `<div class="cell-sub">changed by ${xe(t.installChangedBy)}</div>` : ''}</td>
+        <td>${whNoteCell(t)}</td>
         <td>${warehouseTagStatusPill(warehouseTagStatus(t))}</td><td><button class="btn-text" data-xwh-print="${t.id}">Print</button></td></tr>`).join('')
-        : `<tr><td colspan="9"><div class="empty-note">No warehouse tags yet.</div></td></tr>`}</tbody>
+        : `<tr><td colspan="10"><div class="empty-note">No warehouse tags yet.</div></td></tr>`}</tbody>
     </table></div>`;
 };
 extraWiring.push(() => {
@@ -10838,18 +10860,30 @@ extraWiring.push(() => {
   document.querySelectorAll('[data-xwh-install]').forEach(c => c.addEventListener('change', e => { const t = WAREHOUSE_TAGS.find(x => x.id === c.dataset.xwhInstall); if (!t) return;
     t.installRequired = e.target.checked; t.installChangedBy = actingUserName(); t.installChangedAt = nowIso(); renderAll(); }));
   const pk = document.getElementById('x_wh_packets'); if (pk) pk.addEventListener('change', e => { whDraft().packets = e.target.value; renderAll(); });
+  const nt = document.getElementById('x_wh_note');
+  if (nt) nt.addEventListener('input', e => { const d = whDraft(); d.note = e.target.value; const err = whNoteErr(d.note);
+    const msg = document.getElementById('x_wh_note_msg'), cnt = document.getElementById('x_wh_note_count'), b = document.getElementById('x_wh_submit');
+    if (msg){ msg.textContent = err || 'At least 3 words if you add one. Shown when the tag is scanned and in the log, not printed on the tag.'; msg.style.color = err ? 'var(--critical)' : ''; }
+    if (cnt) cnt.textContent = whNoteClean(d.note).length + ' / ' + WH_NOTE_MAX;
+    if (b) b.disabled = !(b.dataset.baseOk === '1' && !err); });
   const sub = document.getElementById('x_wh_submit');
   if (sub) sub.addEventListener('click', () => {
     const d = whDraft(); const seq = whSeqInfo(d.po, d.sku); const packets = parseInt(d.packets, 10);
-    if (!seq.a || !seq.next || !(packets > 0) || xQcBlocks(d.po, d.sku)) return;
+    if (!seq.a || !seq.next || !(packets > 0) || xQcBlocks(d.po, d.sku) || whNoteErr(d.note)) return;
     if (WAREHOUSE_TAGS.some(t => t.po === d.po && t.sku === d.sku && t.seq === seq.next)) return;   // hard guard: a sequence can't repeat
     const n = 'WHT-' + Math.floor(10000 + Math.random()*90000);
     const t = { id:n, tagNo:n, po:d.po, sku:d.sku, article:seq.a.name, so: seq.a.so, customer: seq.a.customer, qty:1, uom:seq.a.uom || 'PCS', seq: seq.next, seqTotal: seq.total, packets,
       packedBy: actingUserName(), packedAt: nowIso(), dispatches:[], receipts:[], installRequired: d.install == null ? whInstallDefault(d.po, d.sku) : !!d.install, installSetBy: actingUserName() };
-    WAREHOUSE_TAGS.unshift(t); state.xWhLastTag = t.id; d.packets = ''; d.install = null;
+    const note = whNoteClean(d.note); if (note) t.note = note;
+    WAREHOUSE_TAGS.unshift(t); state.xWhLastTag = t.id; d.packets = ''; d.install = null; d.note = '';
     renderAll();
   });
   document.querySelectorAll('[data-xwh-print]').forEach(b => b.addEventListener('click', () => { const t = WAREHOUSE_TAGS.find(x => x.id === b.dataset.xwhPrint); if (t) printDocument(whPrintHtml(t)); }));
+  document.querySelectorAll('[data-xwh-note]').forEach(el => el.addEventListener('change', () => {
+    const t = WAREHOUSE_TAGS.find(x => x.id === el.dataset.xwhNote); if (!t || !whNoteCanEdit(t)) return;
+    state.xWhNoteErr = state.xWhNoteErr || {}; const err = whNoteErr(el.value); state.xWhNoteErr[t.id] = err;
+    if (!err){ const v = whNoteClean(el.value); if (v !== (t.note || '')){ if (v) t.note = v; else delete t.note; t.noteEditedBy = actingUserName(); t.noteEditedAt = nowIso(); } }
+    renderAll(); }));
 });
 
 // ---------------------------------------------------------------- Last Mile Ops v2 (8 Oct 2026)
@@ -12247,14 +12281,14 @@ renderJobCards = function(){
 // Warehouse logbook with the installation flag: the factory ticks it at intake; supply (and the factory) can correct it here.
 renderWarehouseLog = function(){
   let rows = WAREHOUSE_TAGS.slice();
-  if (state.whLogSearch.trim()){ const q = state.whLogSearch.toLowerCase(); rows = rows.filter(t => [t.tagNo, t.article, t.sku, t.so, t.po].join(' ').toLowerCase().includes(q)); }
+  if (state.whLogSearch.trim()){ const q = state.whLogSearch.toLowerCase(); rows = rows.filter(t => [t.tagNo, t.article, t.sku, t.so, t.po, t.note || ''].join(' ').toLowerCase().includes(q)); }
   rows = rows.sort((a, b) => b.packedAt.localeCompare(a.packedAt));
   const ed = ['production','supply','admin'].includes(state.role);
   return `
     <div class="toolbar"><div class="ac-title" style="font-size:19px;">Warehouse log</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><div class="search">${icon('grid')}<input id="whLogSearch" placeholder="Search by tag, SKU, SO, or PO" value="${xe(state.whLogSearch)}"></div><button class="btn btn-ghost btn-sm" id="whLogDownloadCsv">Download CSV</button></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><div class="search">${icon('grid')}<input id="whLogSearch" placeholder="Search by tag, SKU, SO, PO or note" value="${xe(state.whLogSearch)}"></div><button class="btn btn-ghost btn-sm" id="whLogDownloadCsv">Download CSV</button></div></div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th></th><th>Tag</th><th>Article / SKU</th><th>Qty</th><th>Packed</th><th>Dispatched</th><th>Received</th><th>Installation</th><th>Status</th></tr></thead>
+      <thead><tr><th></th><th>Tag</th><th>Article / SKU</th><th>Qty</th><th>Packed</th><th>Dispatched</th><th>Received</th><th>Installation</th><th>Note</th><th>Status</th></tr></thead>
       <tbody>${rows.length ? rows.map(t => { const ld = t.dispatches[t.dispatches.length - 1], lr = t.receipts[t.receipts.length - 1];
         return `<tr><td>${renderQR(t.tagNo)}</td><td class="mono">${t.tagNo}</td>
           <td><div class="cell-primary">${xe(t.article)}</div><div class="cell-sub">${xe(t.sku)} · ${t.so || ''}</div></td>
@@ -12263,8 +12297,9 @@ renderWarehouseLog = function(){
           <td>${ld ? `${fmtDT(ld.dispatchedAt)}<div class="cell-sub">by ${xe(ld.dispatchedBy)} · ${xe(ld.dispatchBatchNo || '')}</div>` : '—'}</td>
           <td>${lr ? `${fmtDT(lr.receivedAt)}<div class="cell-sub">by ${xe(lr.receivedBy)} · ${xe(lr.receiptBatchNo || '')}</div>` : '—'}</td>
           <td>${ed ? `<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" style="width:auto;margin:0;" data-xwh-install="${t.id}" ${t.installRequired ? 'checked' : ''}> Needs installation</label>` : (t.installRequired ? 'Needs installation' : '—')}${t.installChangedBy ? `<div class="cell-sub">changed by ${xe(t.installChangedBy)}</div>` : ''}</td>
+          <td>${whNoteCell(t)}</td>
           <td>${warehouseTagStatusPill(warehouseTagStatus(t))}</td></tr>`; }).join('')
-        : `<tr><td colspan="9"><div class="empty-note">${WAREHOUSE_TAGS.length ? 'No tags match your search.' : 'No warehouse tags logged yet.'}</div></td></tr>`}</tbody>
+        : `<tr><td colspan="10"><div class="empty-note">${WAREHOUSE_TAGS.length ? 'No tags match your search.' : 'No warehouse tags logged yet.'}</div></td></tr>`}</tbody>
     </table></div>`;
 };
 // ---------------------------------------------------------------- Warehouse Tag Station: PO search + bulk select for dispatch and receipt
@@ -12290,7 +12325,7 @@ function whPickTable(kind){
       <tbody>${rows.map(t => { const inCart = cart.has(t.id); const last = t.dispatches[t.dispatches.length - 1]; return `<tr>
         <td>${inCart ? '<span class="cell-sub">added</span>' : `<input type="checkbox" data-xwh-sel="${kind}" value="${t.id}" ${sel.has(t.id) ? 'checked' : ''} style="width:auto;margin:0;">`}</td>
         <td class="mono">${t.tagNo}</td><td class="mono">${t.po || '—'}</td>
-        <td><div class="cell-primary">${xe(t.article)}</div><div class="cell-sub">${xe(t.sku)}</div></td>
+        <td><div class="cell-primary">${xe(t.article)}</div><div class="cell-sub">${xe(t.sku)}</div>${whNoteLine(t)}</td>
         <td class="num">${t.seq ? t.seq + ' of ' + t.seqTotal : t.qty + ' ' + t.uom}</td><td>${t.so || '—'}</td>
         <td>${isD ? fmtDT(t.packedAt) + `<div class="cell-sub">by ${xe(t.packedBy)}</div>` : (last ? fmtDT(last.dispatchedAt) + `<div class="cell-sub">${last.dispatchBatchNo}</div>` : '—')}</td></tr>`; }).join('')
         || `<tr><td colspan="7"><div class="empty-note">${all.length ? 'No tags match this search.' : isD ? 'Nothing awaiting dispatch — every packed tag has moved.' : 'Nothing pending receipt — the brand warehouse is caught up.'}</div></td></tr>`}</tbody>
@@ -13620,6 +13655,10 @@ function whRecentCard(){
     <tbody>${bs.map(b => `<tr><td class="mono">DC-${xpStamp(b.at)}<div class="cell-sub">${xe(b.batchNo)}</div></td><td>${fmtDT(b.at)}<div class="cell-sub">by ${xe(b.by || '')}</div></td><td class="num">${b.tags.length}</td>
       <td>${uniqA(b.tags.map(t => t.so).filter(Boolean)).map(so => `<span class="mono">${so}</span>`).join('<br>') || '—'}</td><td>${whPrintBtns(b)}</td></tr>`).join('')}</tbody></table></div>`;
 }
+{ const addNotes = h => h.replace(/(<div class="cell-primary mono">([^<\s]+) — [\s\S]*?<\/div>\s*<div class="cell-sub">[\s\S]*?<\/div>)/g, (m, all, tagNo) => all + whNoteLine(WAREHOUSE_TAGS.find(t => t.tagNo === tagNo)));
+  const _wd = renderWarehouseDispatch, _wr = renderWarehouseReceipt;
+  renderWarehouseDispatch = function(){ return addNotes(_wd.apply(this, arguments)); };
+  renderWarehouseReceipt = function(){ return addNotes(_wr.apply(this, arguments)); }; }
 { const _rwd = renderWarehouseDispatch; renderWarehouseDispatch = function(){ const h = _rwd(); const i = h.indexOf('<div class="group-label" style="margin-top:22px;">Tags awaiting dispatch'); const card = whRecentCard(); return i < 0 ? h + card : h.slice(0, i) + card + h.slice(i); }; }
 { const _rwl = renderWarehouseLog; renderWarehouseLog = function(){ const h = _rwl(); if (!whCanPrint()) return h;
   // add the challan / packing-list links under each tag's dispatch batch in the logbook
@@ -14997,8 +15036,8 @@ extraWiring.push(() => {
   }));
   const csv = document.getElementById('whLogDownloadCsv');
   if (csv){ const nb = csv.cloneNode(true); csv.replaceWith(nb); nb.addEventListener('click', () => {
-    const headers = ['Tag','Article','SKU','SO','PO','Qty','Unit','Packed','Received','Zone','Status'];
-    const rows = WAREHOUSE_TAGS.map(t => { const lr = (t.receipts || [])[t.receipts.length - 1]; return [t.tagNo, t.article, t.sku, t.so, t.po, t.qty, t.uom, t.packedAt || '', lr ? lr.receivedAt : '', t.zone || '', warehouseTagStatus(t)]; });
+    const headers = ['Tag','Article','SKU','SO','PO','Qty','Unit','Packed','Received','Zone','Note','Status'];
+    const rows = WAREHOUSE_TAGS.map(t => { const lr = (t.receipts || [])[t.receipts.length - 1]; return [t.tagNo, t.article, t.sku, t.so, t.po, t.qty, t.uom, t.packedAt || '', lr ? lr.receivedAt : '', t.zone || '', whNoteCsv(t.note), warehouseTagStatus(t)]; });
     downloadCsv('warehouse-tag-log.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   }); }
 });
