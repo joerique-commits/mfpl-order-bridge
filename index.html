@@ -8075,7 +8075,7 @@ function renderAll(){
     warehousetag:['Warehouse Tag Station','QR-tagged handoff from factory packaging to the brand warehouse'],
     slots:['Last Mile Ops','Coordinate dispatch slots between sales and supply'],
     soapproval:['SO Approval Request','Sales send a new SO for approval — discount, freight and advance checked against the policy, then accounts confirm'],
-    planning:['Planning','Factory plan from the factory date back to each job card stage — read-only'],
+    planning:['Order Planning','Factory plan from the factory date back to each job card stage — read-only'],
     sorevision:['SO Revision Request','Standalone revision requests — reconciled against the original value and advance collected before sign-off'],
     adminuploads:['Admin Uploads','Admin only — the daily ERP exports, the data file and backups'],
     userpermissions:['User Permissions','Admin-only — user access, menu visibility and edit rights by role'],
@@ -16892,7 +16892,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       return `
       <div class="card" style="padding:16px 20px;">
         <div class="ac-title" style="font-size:16px;">How much of the plan can be trusted</div>
-        <div class="cell-sub">${open.length} open MFPL factory lines (PO raised, not packed). Green from 80%. Below that, Planning's dates and lists are partly guesses.</div>
+        <div class="cell-sub">${open.length} open MFPL factory lines (PO raised, not packed). Green from 80%. Below that, Order Planning's dates and lists are partly guesses.</div>
         <div style="margin-top:12px;">${items.map(i => `<div class="pl-hrow"><div><div class="cell-primary">${i.t}</div><div class="cell-sub">${i.who} · ${i.v} of ${i.d}</div></div>${bar(i.v, i.d)}</div>`).join('')}</div>
       </div>
       <div class="card table-wrap" style="margin-top:12px;">
@@ -17008,8 +17008,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const v = pvSet(), d = state.pvDraft || (state.pvDraft = v.people.slice());
       const people = USERS.filter(u => u.role !== 'admin').sort((a, b) => String(a.name).localeCompare(String(b.name)));
       return `<div class="card action-card" style="margin-top:16px;">
-        <div class="ac-title">Planning values: who sees money in Planning</div>
-        <div class="cell-sub" style="max-width:820px;">Ticked people see PO value to MFPL and flush out values in Planning › Month forecast and Achieved. Admins always see them. Everyone else who can open Planning sees pieces and counts only. This hides the figures on screen; it is not a security lock, because the order data file itself carries the costs.</div>
+        <div class="ac-title">Planning values: who sees money in Order Planning</div>
+        <div class="cell-sub" style="max-width:820px;">Ticked people see PO value to MFPL and flush out values in Order Planning › Month forecast and Achieved. Admins always see them. Everyone else who can open Order Planning sees pieces and counts only. This hides the figures on screen; it is not a security lock, because the order data file itself carries the costs.</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px 16px;margin-top:10px;">${people.map(u => `<label style="display:flex;gap:8px;align-items:center;font-size:13.5px;"><input type="checkbox" data-pv="${xe(u.id)}" ${d.includes(u.id) ? 'checked' : ''} style="width:auto;margin:0;"> <span>${xe(u.name)} <span class="cell-sub">${xe((ROLES[u.role] || {}).label || u.role)}</span></span></label>`).join('') || '<span class="cell-sub">No users yet.</span>'}</div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:12px;"><button type="button" class="btn btn-primary btn-sm" id="pvSave">Save</button><span class="cell-sub">${xe(state.pvMsg || (v.changedBy ? 'Last changed by ' + v.changedBy + ' on ' + fmtDT(v.changedAt) : ''))}</span></div>
       </div>`;
@@ -17178,13 +17178,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         if (tab === 'settings' && state.role === 'admin'){ PL_CACHE = null; PL_LINES = null; }
         return `<div class="pl-tabs" role="tablist">${PL_TABS.map(([k, t]) => `<button type="button" role="tab" class="btn btn-sm ${tab === k ? 'btn-primary' : ''}" data-pl-tab="${k}" aria-selected="${tab === k}">${t}</button>`).join('')}</div>
           <div class="cell-sub" style="margin:0 0 12px;">Plans backward from the factory date: each stage has a start-by day set in Settings. Progress comes from the job card. Read-only; nothing here changes an order.</div>` + body;
-      } catch(e){ console.error('planning', e); return `<div class="card empty-note" style="padding:16px;">Planning could not be drawn: ${xe(e.message)}</div>`; }
+      } catch(e){ console.error('planning', e); return `<div class="card empty-note" style="padding:16px;">Order Planning could not be drawn: ${xe(e.message)}</div>`; }
     }
     window.__plan = { render:plRender, lines:plLines, settings:() => plSet() };
 
     ICONS.plan = '<rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.500h17M8 3v4M16 3v4M7.500 13h3M7.500 16.500h6" stroke-linecap="round"/>';
     const at = NAV.findIndex(n => n.id === 'warehousetag');
-    NAV.splice(at < 0 ? NAV.length : at + 1, 0, { id:'planning', label:'Planning', icon:'plan' });
+    NAV.splice(at < 0 ? NAV.length : at + 1, 0, { id:'planning', label:'Order Planning', icon:'plan' });
     // Menu visibility: factory and supply by default; admin can change it under User Permissions › Menu visibility.
     const PL_VIS = { sales:false, supply:true, production:true, accounts:false };
     const plVis = () => { const v = state.permissions.visibility; if (!v.planning) v.planning = Object.assign({}, PL_VIS); return v.planning; };
