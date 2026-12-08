@@ -15083,6 +15083,67 @@ xReadTagRoute();
 window.addEventListener('hashchange', () => { if (xReadTagRoute() && state.currentUser) setTimeout(xOpenTagRoute, 0); });
 { const _raTag = renderAll; renderAll = function(){ const r = _raTag.apply(this, arguments); if (xTagRoute && state.currentUser) setTimeout(xOpenTagRoute, 0); return r; }; }
 
+// ---------------------------------------------------------------- Outside parties receive furnishings by scanning (JK, 8 Dec; step 2)
+// A party (e.g. NB) covers one or more receiver locations. When a furnishings tag is on a challan to one of them, the tag's
+// scan page (tag.html) lets the party's people record the receipt with the party's PIN, their name, where, and the phone's
+// location (api/public/tag-receive). Admin keeps the party list here (stored with the locations, ob_fab_locations.parties);
+// PINs are made by the server (api/admin/party-pin), shown once, and never reach other pages.
+const xPties = () => { const L = fabLocs(); if (!Array.isArray(L.parties)) L.parties = []; return L.parties; };
+async function xPinCall(body){
+  const P = state.xPin = state.xPin || {}; P.busy = true; renderAll();
+  try {
+    const r = await window.__OB.api('/api/admin/party-pin', body ? { body } : { cache:'no-store' });
+    if (!body) P.info = r.pins || {};
+    else { P.info = Object.assign({}, P.info || {}); if (r.removed) delete P.info[r.id]; else { P.info[r.id] = { setAt:r.setAt, setBy:r.setBy }; P.shown = { id:r.id, pin:r.pin }; } }
+    P.err = '';
+  } catch (e){ P.err = e.message; }
+  P.busy = false; P.loaded = true; renderAll();
+}
+function xPartiesCard(){
+  const P = state.xPin = state.xPin || {}; if (!P.loaded && !P.busy) setTimeout(() => xPinCall(), 0);
+  const recv = (fabLocs().receivers || []).filter(l => (l.name || '').trim());
+  const rows = xPties().map(p => { const pin = (P.info || {})[p.id], on = p.active !== false;
+    return `<tr><td><input data-xfl="parties|${xe(p.id)}|name" value="${xe(p.name || '')}" placeholder="e.g. NB Enterprises"></td>
+      <td>${recv.map(l => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;margin:2px 0;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-loc="${xe(p.id)}|${xe(l.id)}" ${(p.locs || []).includes(l.id) ? 'checked' : ''}> ${xe(l.name)}</label>`).join('') || '<span class="cell-sub">Add receiver locations first.</span>'}</td>
+      <td><label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-on="${xe(p.id)}" ${on ? 'checked' : ''}> ${on ? 'Can receive' : 'Switched off'}</label></td>
+      <td>${pin ? `<div class="cell-sub">PIN made ${fmtDT(pin.setAt)} by ${xe(pin.setBy || '')}</div>` : '<div class="cell-sub" style="color:var(--critical);">No PIN yet</div>'}
+        <button class="btn btn-ghost btn-sm" data-xpty-pin="${xe(p.id)}" ${P.busy || !P.loaded ? 'disabled' : ''} style="margin-top:4px;">${pin ? 'Make a new PIN' : 'Make PIN'}</button>
+        ${P.shown && P.shown.id === p.id ? `<div style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--good-soft, #eef4f1);"><div class="cell-sub">New PIN for ${xe(p.name || 'this party')}, shown only now:</div><div class="mono" style="font-size:20px;font-weight:700;letter-spacing:.12em;">${P.shown.pin}</div><div class="cell-sub">Give it to them by phone or WhatsApp. The old PIN stops working.</div></div>` : ''}</td>
+      <td><button class="btn-text" data-xpty-del="${xe(p.id)}">${state.xPtyDelArm === p.id ? 'Click again to remove' : 'Remove'}</button></td></tr>`; }).join('');
+  return `<div class="card action-card" style="margin-bottom:14px;"><div class="ac-title">Outside parties who receive by scanning</div>
+    <div class="ac-sub">Vendors such as NB can record that furnishings arrived by scanning the tag's QR code with their phone, without an Order Bridge account. They enter the party's PIN and their own name, pick where it arrived, and the phone's location is saved. It only works for tags on a challan sent to one of the party's locations, and only adds a receipt.</div>
+    ${P.err ? `<div class="scan-error" style="margin-top:8px;">${xe(P.err)}</div>` : ''}
+    <div class="card table-wrap" style="margin-top:10px;"><table class="grid-table"><thead><tr><th>Party</th><th>Receiver locations it covers</th><th>On / off</th><th>PIN</th><th></th></tr></thead><tbody>
+    ${rows || '<tr><td colspan="5"><div class="empty-note">No outside parties yet.</div></td></tr>'}</tbody></table></div>
+    <button class="btn-text" id="xPtyAdd" style="margin-top:8px;">+ Add outside party</button></div>`;
+}
+{ const _rflPty = renderFabricLocations; renderFabricLocations = function(){ return _rflPty.apply(this, arguments) + (state.role === 'admin' ? xPartiesCard() : ''); }; }
+extraWiring.push(() => {
+  const add = document.getElementById('xPtyAdd');
+  if (add) add.addEventListener('click', () => { xPties().push({ id:'p' + Date.now().toString(36), name:'', locs:[], active:true, addedBy:actingUserName(), addedAt:nowIso() }); saveFabLocs(); renderAll(); });
+  document.querySelectorAll('[data-xpty-loc]').forEach(c => c.addEventListener('change', () => { const [pid, lid] = c.dataset.xptyLoc.split('|'); const p = xPties().find(x => x.id === pid); if (!p) return;
+    p.locs = (p.locs || []).filter(x => x !== lid).concat(c.checked ? [lid] : []); saveFabLocs(); renderAll(); }));
+  document.querySelectorAll('[data-xpty-on]').forEach(c => c.addEventListener('change', () => { const p = xPties().find(x => x.id === c.dataset.xptyOn); if (!p) return; p.active = c.checked; saveFabLocs(); renderAll(); }));
+  document.querySelectorAll('[data-xpty-pin]').forEach(b => b.addEventListener('click', () => { state.xPin.shown = null; xPinCall({ id:b.dataset.xptyPin, action:'new' }); }));
+  document.querySelectorAll('[data-xpty-del]').forEach(b => b.addEventListener('click', () => { const id = b.dataset.xptyDel;
+    if (state.xPtyDelArm !== id){ state.xPtyDelArm = id; renderAll(); return; }
+    state.xPtyDelArm = null; const L = fabLocs(); L.parties = xPties().filter(x => x.id !== id); saveFabLocs(); xPinCall({ id, action:'remove' }); }));
+});
+// Furnishings log: receipts recorded by scanning show who, for which party, and where the phone was
+function xScanRcptHtml(e){
+  const r = (e.receipts || []).slice(-1)[0]; if (!r || r.via !== 'scan') return '';
+  const where = r.gps && r.gps.lat != null ? `<a href="https://www.google.com/maps?q=${r.gps.lat},${r.gps.lng}" target="_blank" rel="noopener">phone location</a>${r.gps.acc ? ' (±' + r.gps.acc + ' m)' : ''}`
+    : `<span style="color:var(--warn);">phone location ${xe(r.gpsWhy || 'not shared')}</span>`;
+  return `<div class="cell-sub" style="white-space:normal;max-width:260px;">Received by scan: ${xe(r.receivedBy || '')} at ${xe(r.location || '')} · ${where}${r.offTarget ? ` · <span style="color:var(--critical);">the challan was for ${xe(r.offTarget)}</span>` : ''}</div>`;
+}
+{ const _rflScan = renderFabricLog; renderFabricLog = function(){
+  const html = _rflScan.apply(this, arguments); if (!FABRIC_ENTRIES.some(e => (e.receipts || []).some(r => r.via === 'scan'))) return html;
+  const t = document.createElement('template'); t.innerHTML = html;
+  t.content.querySelectorAll('tr[data-fab-log-toggle]').forEach(tr => { const e = FABRIC_ENTRIES.find(x => x.id === tr.dataset.fabLogToggle); const h = e && xScanRcptHtml(e); if (!h) return;
+    const table = tr.closest('table'), ths = table ? [...table.querySelectorAll('thead th')] : [], i = ths.findIndex(th => th.textContent.trim() === 'Movement');
+    const cell = tr.cells[i >= 0 ? i : tr.cells.length - 1]; if (cell) cell.insertAdjacentHTML('beforeend', h); });
+  return t.innerHTML; }; }
+
 // ---------------------------------------------------------------- "User guide" link in the menu (22 Oct)
 // Opens /guide.html (the same file as the shared guide) on the signed-in person's own manual.
 extraWiring.push(() => {
