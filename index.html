@@ -11513,16 +11513,16 @@ function lmActionHtml(b){
   if ((b.status === 'delivered' || b.status === 'completed') && b.installRequired && !lmInstallDone(b)) return `<button class="btn btn-ghost btn-sm" data-xlm2-sameinstall="${b.id}">Installed on the same visit</button><div class="cell-sub">or sales request an installation visit</div>`;
   return '';
 }
-function lmRowHtml(b, withType, actions){
+function lmRowHtml(b, withType, actions, log){
   const track = b.trackingLink === 'NA' ? 'Tracking: NA' : b.trackingLink ? `<a href="${xe(b.trackingLink)}" target="_blank" rel="noopener">Tracking link</a>` : b.transportPocName ? `${xe(b.transportPocName)} · ${xe(b.transportPocPhone)}` : '';
   const salesFix = state.role === 'sales' || state.role === 'admin';
   const reov = b.type === 'dispatch' && salesFix && ['requested','confirmed','dispatched'].includes(b.status) && (() => { const c = liftCheck(b.so, (b.items || []).filter(i => +i.qty > 0).map(i => i.sku)); return c.flagged.length && !overrideValid(b, c); })();
   return `<tr>${withType ? `<td>${lastMileTypeLabel(b.type)}</td>` : ''}<td><div class="cell-primary" style="white-space:nowrap;">${fmtDate(b.date)}</div><div class="cell-sub" style="white-space:nowrap;">${xe(b.window)}</div></td>
     <td><div class="cell-primary">${b.so}</div><div class="cell-sub">${xe(customerForSo(b.so) || (DPI_BY_SO[b.so] || {}).customer || '')}</div><div style="margin-top:4px;">${lmItemsText(b)}</div>${lmDetailHtml(b)}
       ${reov ? `<div style="margin-top:4px;"><input data-xlm2-reov="${b.id}" placeholder="Re-confirm the lift override (3+ words)" style="width:100%;"><button class="btn-text" data-xlm2-reovgo="${b.id}">Save override</button></div>` : ''}</td>
-    <td>${xe(b.fullAddress)} — ${xe(b.pin)}${b.mapLink ? ` · <a href="${xe(b.mapLink)}" target="_blank" rel="noopener">Map</a>` : ''}<div class="cell-sub">Site POC: ${xe(b.sitePocName)} · ${xe(b.sitePocPhone)}</div>${b.notes ? `<div class="cell-sub">${xe(b.notes)}</div>` : ''}</td>
+    ${log ? `<td>${lastMileTypeLabel(b.type)}</td>` : ''}<td>${xe(b.fullAddress)} — ${xe(b.pin)}${b.mapLink ? ` · <a href="${xe(b.mapLink)}" target="_blank" rel="noopener">Map</a>` : ''}<div class="cell-sub">Site POC: ${xe(b.sitePocName)} · ${xe(b.sitePocPhone)}</div>${b.notes ? `<div class="cell-sub">${xe(b.notes)}</div>` : ''}</td>
     <td>${b.vendor ? xe(b.vendor) : '<span class="cell-sub">Set by supply</span>'}${track ? `<div class="cell-sub">${track}</div>` : ''}</td>
-    <td>${lmStatus(b)}<div class="cell-sub">by ${xe(b.bookedBy)}${b.approvedBy ? ' · ' + (b.status === 'rejected' ? 'declined' : 'approved') + ' by ' + xe(b.approvedBy) : ''}${b.dispatchedAt ? ' · dispatched ' + fmtDate(b.dispatchedAt) : ''}${b.deliveredAt ? ' · delivered ' + fmtDate(b.deliveredAt) : ''}</div></td>
+    ${log ? lmLogCells(b) : ''}<td>${lmStatus(b)}<div class="cell-sub">by ${xe(b.bookedBy)}${b.approvedBy ? ' · ' + (b.status === 'rejected' ? 'declined' : 'approved') + ' by ' + xe(b.approvedBy) : ''}${b.dispatchedAt ? ' · dispatched ' + fmtDate(b.dispatchedAt) : ''}${b.deliveredAt ? ' · delivered ' + fmtDate(b.deliveredAt) : ''}</div>${log ? lmLogDdState(b) : ''}</td>
     ${actions ? `<td style="min-width:190px;width:22%;">${lmActionHtml(b)}</td>` : ''}</tr>`;
 }
 function lmTable(rows, withType, actions, empty){
@@ -11540,10 +11540,122 @@ renderLastMileBookingTab = function(type){
     ${lmTable(rows, false, isSupplyRole(), `No ${lab.toLowerCase()} bookings${isSupplyRole() ? '' : ' approved'} yet.`)}`;
 };
 renderLastMileRow = (b, isSupply) => lmRowHtml(b, false, isSupply);
+// ---- Logbook with the Dispatch Day details (8 Dec, JK). One column per field, Status last; the box keeps its size and scrolls
+// sideways with Date and SO held on the left. Slot-date range filter; the CSV holds the rows the filter shows, one column per field.
+// The factory no longer sees the Logbook (renderLastMileOps). Balance figures are worked out from the Daily PI Revenue data loaded
+// now, exactly as on the Dispatch Day screen; they are not frozen on the dispatch day.
+function lmLogDd(b){ return b.type === 'dispatch' ? ddFor(b.id) : null; }
+function lmLogAppr(r){ if (!r) return null; if (r.approval) return r.approval; const h = r.approvalHistory || []; return h.length ? h[h.length - 1] : null; }
+function lmLogApprState(r){
+  const a = lmLogAppr(r); if (!a) return ddHasShort(r) ? 'Needed, not asked yet' : 'Not needed';
+  if (a.decision === 'withdrawn') return 'Withdrawn'; if (a.decision === 'approved') return 'Approved'; if (a.decision === 'rejected') return 'Rejected';
+  return r.approval === a && ddApprExpired(r) ? 'Link expired' : 'Waiting for decision';
+}
+function lmLogSubmitted(r){ const l = (r.log || []).filter(x => /^Payment submitted/.test(x.text || '')).pop(); return l ? { by:l.by, at:l.at } : { by:'', at:(r.pay || {}).submittedAt || '' }; }
+function lmLogPayCheck(r){
+  const p = r.pay || {};
+  if (ddNoPay(r) && p.status !== 'confirmed') return { st:'Nothing received (approval route)', by:'', at:'', note:'' };
+  if (p.status === 'confirmed') return { st:'Confirmed', by:p.by || '', at:p.at || '', note:p.note || '' };
+  if (p.status === 'sent_back') return { st:'Sent back to sales', by:p.by || '', at:p.at || '', note:p.note || '' };
+  if (p.status === 'submitted') return { st:'With accounts', by:'', at:'', note:'' };
+  return { st:'Not submitted by sales', by:'', at:'', note:'' };
+}
+function lmLogDdText(b){
+  if (b.type !== 'dispatch') return '';
+  const r = lmLogDd(b); if (!r) return 'Not started';
+  if (r.override) return 'Overridden by admin';
+  return ddComplete(r) ? 'Cleared to dispatch' : 'Checks pending';
+}
+function lmLogDdState(b){
+  if (b.type !== 'dispatch') return '';
+  const r = lmLogDd(b), o = r && r.override;
+  return `<div class="cell-sub" style="margin-top:2px;">Dispatch Day: ${xe(lmLogDdText(b))}${o ? ` (${xe(o.by)}, ${fmtDT(o.at)}: “${xe(o.reason)}”)` : ''}</div>`;
+}
+const lmLogDt = v => { if (!v) return ''; const d = new Date(v); if (isNaN(d)) return String(v); const z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
+const lmLogWho = (by, at) => by || at ? `${xe(by || '')}${at ? `<div class="cell-sub">${fmtDT(at)}</div>` : ''}` : '';
+// the Dispatch Day columns: heading, screen cell (html), CSV cell(s). Each gets the booking b and its Dispatch Day record r (or null).
+const LM_LOG_COLS = [
+  { h:'SO total (incl. GST)', num:true, cell:(b, r) => { const x = ddBalance(r); return x.known ? fmtRupees(x.total) : '<span class="cell-sub">not in Daily PI Revenue</span>'; }, csv:(b, r) => { const x = ddBalance(r); return [x.known ? x.total : '']; } },
+  { h:'Balance due', num:true, cell:(b, r) => ddBalance(r).known ? fmtRupees(ddBalance(r).due) : '', csv:(b, r) => [ddBalance(r).known ? ddBalance(r).due : ''] },
+  { h:'Received for this dispatch', num:true, cell:(b, r) => fmtRupees(ddPaid(r)), csv:(b, r) => [ddPaid(r)] },
+  { h:'Payments (amount · date · details)', w:260, cell:(b, r) => (r.payments || []).map(x => `<div style="margin-bottom:4px;"><b>${fmtRupees(x.amount)}</b> · ${fmtDate(x.date)}${x.details ? `<div class="cell-sub" style="white-space:pre-wrap;">${xe(x.details)}</div>` : ''}</div>`).join(''),
+    csv:(b, r) => [(r.payments || []).map(x => [+x.amount || 0, x.date || '', String(x.details || '').replace(/\s*\n\s*/g, ' ')].filter(v => v !== '').join(' · ')).join(' | ')] },
+  { h:'Payment submitted by', heads:['Payment submitted by', 'Payment submitted at'], cell:(b, r) => { const x = lmLogSubmitted(r); return lmLogWho(x.by, x.at); }, csv:(b, r) => { const x = lmLogSubmitted(r); return [x.by, lmLogDt(x.at)]; } },
+  { h:'Accounts payment check', heads:['Accounts payment check', 'Checked by', 'Checked at'], cell:(b, r) => { const x = lmLogPayCheck(r); return `${xe(x.st)}${x.by ? `<div class="cell-sub">${xe(x.by)} · ${fmtDT(x.at)}</div>` : ''}`; },
+    csv:(b, r) => { const x = lmLogPayCheck(r); return [x.st, x.by, lmLogDt(x.at)]; } },
+  { h:'Accounts note', w:180, cell:(b, r) => xe(lmLogPayCheck(r).note), csv:(b, r) => [lmLogPayCheck(r).note] },
+  { h:'Unpaid amount sent for approval', num:true, cell:(b, r) => { const a = lmLogAppr(r); return a ? fmtRupees(a.amount) : ''; }, csv:(b, r) => { const a = lmLogAppr(r); return [a ? +a.amount || 0 : '']; } },
+  { h:'Reason (sales)', w:200, cell:(b, r) => lmLogAppr(r) ? xe(r.shortReason || '') : '', csv:(b, r) => [lmLogAppr(r) ? r.shortReason || '' : ''] },
+  { h:'Approval asked by', heads:['Approval asked by', 'Approval asked at'], cell:(b, r) => { const a = lmLogAppr(r); return a ? lmLogWho(a.createdBy, a.createdAt) : ''; }, csv:(b, r) => { const a = lmLogAppr(r); return a ? [a.createdBy || '', lmLogDt(a.createdAt)] : ['', '']; } },
+  { h:'COO / Director decision', cell:(b, r) => xe(lmLogApprState(r)), csv:(b, r) => [lmLogApprState(r)] },
+  { h:'Decided by', heads:['Decided by', 'Decided by (title)', 'Decided at'], cell:(b, r) => { const a = lmLogAppr(r); return a && a.decision ? `${xe(a.by || '')}${a.byTitle ? ` <span class="cell-sub">(${xe(a.byTitle)})</span>` : ''}${a.at ? `<div class="cell-sub">${fmtDT(a.at)}</div>` : ''}` : ''; },
+    csv:(b, r) => { const a = lmLogAppr(r); return a && a.decision ? [a.by || '', a.byTitle || '', lmLogDt(a.at)] : ['', '', '']; } },
+  { h:'Approver comments', w:180, cell:(b, r) => { const a = lmLogAppr(r); return a && a.decision ? xe(a.comments || '') : ''; }, csv:(b, r) => { const a = lmLogAppr(r); return [a && a.decision ? a.comments || '' : '']; } },
+  { h:'Validated by accounts', heads:['Validated by accounts', 'Validated at', 'Validation note'], cell:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? `${lmLogWho(a.validatedBy, a.validatedAt)}${a.validationNote ? `<div class="cell-sub">${xe(a.validationNote)}</div>` : ''}` : ''; },
+    csv:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? [a.validatedBy || '', lmLogDt(a.validatedAt), a.validationNote || ''] : ['', '', '']; } },
+  { h:'Dispatch sheet no.', mono:true, cell:(b, r) => xe((r.supply || {}).sheetNo || ''), csv:(b, r) => [(r.supply || {}).sheetNo || ''] },
+  { h:'Dispatch PO', mono:true, cell:(b, r) => xe((r.supply || {}).dispatchPo || ''), csv:(b, r) => [(r.supply || {}).dispatchPo || ''] },
+  { h:'Installation PO', mono:true, cell:(b, r) => xe((r.supply || {}).installPo || ''), csv:(b, r) => [(r.supply || {}).installPo || ''] },
+  { h:'Invoice no.', mono:true, cell:(b, r) => xe((r.acc || {}).invoiceNo || ''), csv:(b, r) => [(r.acc || {}).invoiceNo || ''] },
+  { h:'E-way bill', heads:['E-way bill no.', 'E-way bill not required (reason)'], cell:(b, r) => { const a = r.acc || {}; return a.ewayNo ? `<span class="mono">${xe(a.ewayNo)}</span>` : a.ewayNA ? `Not required<div class="cell-sub">${xe(a.ewayWhy === 'Other' ? a.ewayOther || 'Other' : a.ewayWhy || '')}</div>` : ''; },
+    csv:(b, r) => { const a = r.acc || {}; return [a.ewayNo || '', a.ewayNA ? (a.ewayWhy === 'Other' ? a.ewayOther || 'Other' : a.ewayWhy || '') : '']; } },
+];
+function lmLogCells(b){
+  const r = lmLogDd(b);
+  const blank = b.type === 'dispatch' ? '<span class="cell-sub">not started</span>' : '<span class="cell-sub">—</span>';
+  return LM_LOG_COLS.map(c => `<td class="${c.num ? 'num' : ''}${c.mono ? ' mono' : ''}"${c.w ? ` style="min-width:${c.w}px;"` : ''}>${r ? c.cell(b, r) : blank}</td>`).join('');
+}
+function lmLogState(){ return state.xLmLog = state.xLmLog || { from:'', to:'' }; }
+function lmLogRows(){
+  const f = lmLogState(); let a = f.from, z = f.to; if (a && z && z < a) [a, z] = [z, a];
+  return SLOT_BOOKINGS.filter(lmVisible).filter(b => (!a || (b.date || '') >= a) && (!z || (b.date || '') <= z)).slice().sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+}
+const LM_LOG_HEAD = ['Date / window', 'SO / items', 'Type', 'Address / site POC', 'Vendor / tracking'];
 renderLastMileLog = function(){
-  const rows = SLOT_BOOKINGS.filter(lmVisible).slice().sort((a, b) => a.date.localeCompare(b.date));
-  return lmTable(rows, true, false, `No ${isSupplyRole() ? '' : 'approved '}bookings logged yet.`);
+  const f = lmLogState(), all = SLOT_BOOKINGS.filter(lmVisible), rows = lmLogRows();
+  const cols = LM_LOG_HEAD.length + LM_LOG_COLS.length + 1;
+  const body = rows.map(b => lmRowHtml(b, false, false, true).replace(/<tr class="x-bk-row"><td colspan="\d+"/, `<tr class="x-bk-row"><td colspan="${cols}"`)).join('');
+  return `<div class="x-lml-bar"><label>Slot date from <input type="date" id="x_lml_from" value="${xe(f.from)}"></label><label>to <input type="date" id="x_lml_to" value="${xe(f.to)}"></label>
+      ${f.from || f.to ? '<button class="btn-text" id="x_lml_clear">Clear dates</button>' : ''}<span class="cell-sub">Showing ${rows.length} of ${all.length} booking${all.length === 1 ? '' : 's'}</span>
+      <button class="btn btn-ghost btn-sm" id="x_lml_csv" style="margin-left:auto;" ${rows.length ? '' : 'disabled'}>Download CSV</button></div>
+    <div class="card table-wrap"><table class="grid-table x-top x-lmlog"><thead><tr>${LM_LOG_HEAD.map(h => `<th>${h}</th>`).join('')}${LM_LOG_COLS.map(c => `<th class="${c.num ? 'num' : ''}">${c.h}</th>`).join('')}<th>Status</th></tr></thead>
+    <tbody>${rows.length ? body : `<tr><td colspan="${cols}"><div class="empty-note">${all.length ? 'No bookings with a slot date in this range.' : `No ${isSupplyRole() ? '' : 'approved '}bookings logged yet.`}</div></td></tr>`}</tbody></table></div>`;
 };
+function lmLogCsv(){
+  const head = ['Slot date', 'Window', 'SO Number', 'Customer', 'Items', 'Type', 'Delivery address', 'PIN', 'Map link', 'Site POC', 'Site POC phone', 'Booking notes', 'Vendor', 'Tracking']
+    .concat(...LM_LOG_COLS.map(c => c.heads || [c.h]), ['Booking status', 'Booked by', 'Approved / declined by', 'Dispatched at', 'Delivered at', 'Dispatch Day status', 'Override by', 'Override at', 'Override reason']);
+  const txt = h => String(h || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  const lines = lmLogRows().map(b => {
+    const r = lmLogDd(b), o = (r && r.override) || {};
+    const track = b.trackingLink === 'NA' ? 'NA' : b.trackingLink || [b.transportPocName, b.transportPocPhone].filter(Boolean).join(' · ');
+    const items = (b.items || []).filter(i => +i.qty > 0).map(i => `${i.article || ''} (${i.sku || ''}) × ${i.qty}`).concat(b.otherItems ? ['Also: ' + b.otherItems] : []).join(' | ');
+    const dd = [].concat(...LM_LOG_COLS.map(c => r ? c.csv(b, r) : (c.heads || [c.h]).map(() => '')));
+    return [b.date || '', b.window || '', b.so, customerForSo(b.so) || (DPI_BY_SO[b.so] || {}).customer || '', items, lastMileTypeLabel(b.type), b.fullAddress || '', b.pin || '', b.mapLink || '', b.sitePocName || '', b.sitePocPhone || '', b.notes || '', b.vendor || '', track]
+      .concat(dd, [txt(lmStatus(b)), b.bookedBy || '', b.approvedBy ? `${b.approvedBy}${b.status === 'rejected' ? ' (declined)' : ''}` : '', lmLogDt(b.dispatchedAt), lmLogDt(b.deliveredAt), lmLogDdText(b), o.by || '', lmLogDt(o.at), o.reason || '']);
+  });
+  const f = lmLogState();
+  downloadCsv(`last-mile-logbook_${f.from || 'start'}_to_${f.to || todayStr()}.csv`, [head].concat(lines).map(l => l.map(csvCell).join(',')).join('\r\n'));
+}
+extraWiring.push(() => {
+  if (state.module !== 'slots' || state.lastMileTab !== 'log') return;
+  const f = lmLogState(), $i = id => document.getElementById(id);
+  [['x_lml_from', 'from'], ['x_lml_to', 'to']].forEach(([id, k]) => { const el = $i(id); if (el) el.addEventListener('change', e => { f[k] = e.target.value || ''; renderAll(); }); });
+  const c = $i('x_lml_clear'); if (c) c.addEventListener('click', () => { f.from = ''; f.to = ''; renderAll(); });
+  const d = $i('x_lml_csv'); if (d) d.addEventListener('click', lmLogCsv);
+});
+(function(){ const st = document.createElement('style'); st.textContent = `
+  .x-lml-bar{ display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 10px; }
+  .x-lml-bar label{ display:flex; align-items:center; gap:6px; font-size:13px; }
+  .x-lml-bar input[type=date]{ width:auto; }
+  table.x-lmlog > thead > tr > th{ white-space:nowrap; }
+  table.x-lmlog > thead > tr > th, table.x-lmlog > tbody > tr:not(.x-bk-row) > td{ min-width:120px; }
+  table.x-lmlog > thead > tr > th:nth-child(-n+2), table.x-lmlog > tbody > tr:not(.x-bk-row) > td:nth-child(-n+2){ position:sticky; z-index:2; background:var(--surface); box-sizing:border-box; }
+  table.x-lmlog > thead > tr > th:nth-child(1), table.x-lmlog > tbody > tr:not(.x-bk-row) > td:nth-child(1){ left:0; width:120px; min-width:120px; max-width:120px; }
+  table.x-lmlog > thead > tr > th:nth-child(2), table.x-lmlog > tbody > tr:not(.x-bk-row) > td:nth-child(2){ left:120px; width:250px; min-width:250px; max-width:250px; box-shadow:inset -1px 0 0 var(--line); }
+  table.x-lmlog > tbody > tr:not(.x-bk-row) > td:nth-child(4){ min-width:240px; }
+  table.x-lmlog > tbody > tr:not(.x-bk-row) > td:last-child{ min-width:230px; }
+`; document.head.appendChild(st); })();
 function renderSlotSettings(){
   if (state.role !== 'admin') return '<div class="empty-note">Slot settings are managed by admins.</div>';
   const cfg = slotCfg(); const ed = state.role === 'admin';
@@ -11638,8 +11750,8 @@ function renderLastMileCalendar(){
     <div class="cell-sub" style="margin-top:8px;">D = dispatch, I = installation. ${isSupplyRole() ? 'Amber = awaiting your approval or installation pending, green' : 'Only approved bookings are shown. Amber = delivered, installation pending; green'} = approved, blue = in transit, grey = delivered / installed. Declined and cancelled bookings aren't shown.${isSupplyRole() ? ' "D 1/3" = dispatches booked / dispatch capacity for that day.' : ''}</div></div>${panel}`;
 }
 renderLastMileOps = function(){
-  // slot settings: admin only; Dispatch Day between Calendar and Logbook (not for the factory); the COO / Director sees Dispatch Day only (9 Oct)
-  const tabs = state.role === 'approver' ? ['dispatchday'] : ['site','dispatch','installation','calendar'].concat(state.role === 'production' && !xAprNamed('dd') ? [] : ['dispatchday'], ['log'], state.role === 'admin' ? ['settings'] : []);
+  // slot settings: admin only; Dispatch Day between Calendar and Logbook (not for the factory); the COO / Director sees Dispatch Day only (9 Oct); no Logbook for the factory (8 Dec)
+  const tabs = state.role === 'approver' ? ['dispatchday'] : ['site','dispatch','installation','calendar'].concat(state.role === 'production' && !xAprNamed('dd') ? [] : ['dispatchday'], state.role === 'production' ? [] : ['log'], state.role === 'admin' ? ['settings'] : []);   // Logbook: not for the factory (8 Dec, JK)
   if (!state.lastMileTab || !tabs.includes(state.lastMileTab)) state.lastMileTab = ['accounts','approver'].includes(state.role) ? 'dispatchday' : 'site';
   const labels = { site:'Site Details', dispatch:'Dispatch', installation:'Installation', calendar:'Calendar', dispatchday:'Dispatch Day', log:'Logbook', settings:'Slot settings' };
   const ddMine = tabs.includes('dispatchday') ? ddList().filter(ddNeedsMe).length : 0;
