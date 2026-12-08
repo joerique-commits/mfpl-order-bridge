@@ -10577,7 +10577,7 @@ function directStatus(e){
 // Furnishings logbook, compact (9 Oct): 8 columns instead of 15 so it fits without side-scrolling.
 renderFabricLog = function(){
   let rows = FABRIC_ENTRIES.slice();
-  if (state.fabricLogSearch.trim()){ const q = state.fabricLogSearch.toLowerCase(); rows = rows.filter(e => [e.fabricName, e.sku, e.po, e.furnishingsPo, e.customer, e.product].join(' ').toLowerCase().includes(q)); }
+  if (state.fabricLogSearch.trim()){ const q = state.fabricLogSearch.toLowerCase(); rows = rows.filter(e => [e.id, e.fabricName, e.sku, e.po, e.furnishingsPo, e.customer, e.product].join(' ').toLowerCase().includes(q)); }
   return `<div class="toolbar"><div class="ac-title" style="font-size:19px;">Furnishings log</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><div class="search">${icon('grid')}<input id="fabLogSearch" placeholder="Search by SKU, PO, material, or product" value="${xe(state.fabricLogSearch)}"></div><button class="btn btn-ghost btn-sm" id="fabLogDownloadCsv">Download CSV</button></div></div>
     <div class="card table-wrap"><table class="grid-table x-compact">
@@ -15041,6 +15041,47 @@ extraWiring.push(() => {
     downloadCsv('warehouse-tag-log.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   }); }
 });
+
+// ---------------------------------------------------------------- Tag QR links (JK, 8 Dec)
+// The QR code on a warehouse tag (WHT-…) or furnishings tag (FTS-…) holds a signed link to /tag.html, so any phone camera opens a
+// small page for that one tag without signing in (functions/api/public/tag.js; signed like the customer site-details link).
+// The in-app scanners read both the link and the old bare tag number, so tags printed before this keep working.
+// Staff open the tag in Order Bridge through #tag/<id> (the page's button). Challan QR codes are unchanged.
+const TAG_SITE = 'https://mfpl-order-bridge.edgeone.dev';
+const xTagIdRe = /^(WHT|FTS)-\d{1,8}$/;
+function xTagUrl(id){
+  const O = window.__OB, k = O && O.linkToken ? O.linkToken('tag', id) : '';
+  if (!k) return '';
+  return (/^https?:$/.test(location.protocol) ? location.origin : TAG_SITE) + '/tag.html?t=' + encodeURIComponent(id) + '&k=' + k;
+}
+const _xQrN = {};
+function xQrModules(text){ if (!_xQrN[text]){ const q = qrcode(0, 'M'); q.addData(String(text)); q.make(); _xQrN[text] = q.getModuleCount(); } return _xQrN[text]; }
+const _qrSvgPlain = qrSvg;
+qrSvg = function(text, cellSize){
+  const id = String(text == null ? '' : text);
+  const url = xTagIdRe.test(id) ? xTagUrl(id) : '';
+  if (!url) return _qrSvgPlain(text, cellSize);
+  // same printed size as before: a link needs more squares than a bare tag number, so each square is drawn smaller
+  return _qrSvgPlain(url, Math.round(cellSize * xQrModules(id) / xQrModules(url) * 100) / 100);
+};
+const xTagFromText = v => { const t = String(v == null ? '' : v).trim(); const m = /[?&]t=((?:WHT|FTS)-\d{1,8})(?:&|$)/i.exec(t); return m ? m[1].toUpperCase() : t; };
+const _dqfPlain = decodeQrFromFile;
+decodeQrFromFile = function(file, cb){ return _dqfPlain(file, text => cb(text == null ? text : xTagFromText(text))); };
+let xTagRoute = null;
+function xReadTagRoute(){
+  const m = /^#tag\/((?:WHT|FTS)-\d{1,8})$/i.exec(location.hash); if (!m) return false;
+  xTagRoute = m[1].toUpperCase(); try { history.replaceState(null, '', location.pathname + location.search); } catch(e){}
+  return true;
+}
+function xOpenTagRoute(){
+  const id = xTagRoute; xTagRoute = null; if (!id || !state.currentUser) return;
+  if (id.startsWith('WHT')){ goTo('warehousetag'); state.whTab = 'log'; state.whLogSearch = id; }
+  else { goTo('fabric'); state.fabricTab = 'log'; state.fabricLogSearch = id; if (FABRIC_ENTRIES.some(e => e.id === id)) state.fabViewModal = { type:'tag', id }; }
+  renderAll();
+}
+xReadTagRoute();
+window.addEventListener('hashchange', () => { if (xReadTagRoute() && state.currentUser) setTimeout(xOpenTagRoute, 0); });
+{ const _raTag = renderAll; renderAll = function(){ const r = _raTag.apply(this, arguments); if (xTagRoute && state.currentUser) setTimeout(xOpenTagRoute, 0); return r; }; }
 
 // ---------------------------------------------------------------- "User guide" link in the menu (22 Oct)
 // Opens /guide.html (the same file as the shared guide) on the signed-in person's own manual.

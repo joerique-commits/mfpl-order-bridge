@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Order Bridge — tag</title>
+<!-- Tag scan page (8 Dec 2026): the QR code on a printed warehouse / furnishings tag opens this page. No sign-in; it shows only
+     what someone handling the goods needs (see functions/api/public/tag.js). Staff can open the tag in Order Bridge. -->
+<style>
+  :root{ --ink:#1f2a28; --faint:#6b7471; --line:#e4ddd3; --bg:#f6f2ec; --card:#fff; --accent:#0f3b38; --good:#1d7a4c; --warn:#a86a12; --bad:#b3261e; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  main{ max-width:520px; margin:0 auto; padding:18px 16px 40px; }
+  .brand{ font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); margin-bottom:10px; }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 18px 14px; }
+  .id{ font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--faint); }
+  h1{ font-size:22px; margin:4px 0 2px; }
+  .sku{ color:var(--faint); font-size:14px; }
+  .status{ display:inline-block; margin:12px 0 4px; padding:5px 10px; border-radius:999px; font-size:14px; font-weight:600; background:#eef4f1; color:var(--good); }
+  .status.wait{ background:#fbf3e6; color:var(--warn); }
+  dl{ display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin:14px 0 0; }
+  dt{ color:var(--faint); font-size:14px; } dd{ margin:0; font-weight:500; }
+  .note{ margin-top:14px; padding:10px 12px; background:#fbf8f3; border-left:3px solid var(--accent); border-radius:6px; }
+  .note b{ display:block; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--faint); margin-bottom:2px; }
+  h2{ font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); margin:18px 0 6px; }
+  ol{ list-style:none; padding:0; margin:0; } li{ padding:7px 0; border-top:1px solid var(--line); } li:first-child{ border-top:0; }
+  li small{ display:block; color:var(--faint); }
+  .staff{ display:block; text-align:center; margin-top:16px; padding:12px; border-radius:10px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; }
+  .err{ color:var(--bad); }
+  .foot{ margin-top:14px; font-size:13px; color:var(--faint); text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">Magari Furniture · Order Bridge</div>
+  <div class="card" id="out"><p>Loading the tag…</p></div>
+  <div class="foot">Scanned from a Magari tag. This page shows only the details of this one item.</div>
+</main>
+<script>
+(function(){
+  var out = document.getElementById('out');
+  var q = new URLSearchParams(location.search), t = (q.get('t') || '').toUpperCase(), k = q.get('k') || '';
+  function esc(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(c){ return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]; }); }
+  function when(iso){ if (!iso) return ''; var d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso); if (isNaN(d)) return esc(iso);
+    return d.toLocaleString('en-IN', { day:'2-digit', month:'short', year:'numeric', hour: iso.length === 10 ? undefined : '2-digit', minute: iso.length === 10 ? undefined : '2-digit', timeZone:'Asia/Kolkata' }); }
+  function fail(msg){ out.innerHTML = '<p class="err">' + esc(msg) + '</p><p>If you scanned a printed tag, ask Magari to check or reprint it.</p>'; }
+  if (!t || !k){ fail('This tag link is incomplete.'); return; }
+  fetch('/api/public/tag?t=' + encodeURIComponent(t) + '&k=' + encodeURIComponent(k), { cache:'no-store' })
+    .then(function(r){ return r.json().catch(function(){ return { error:'Order Bridge could not be reached. Try again in a minute.' }; }); })
+    .then(function(d){
+      if (!d || d.error || !d.tag){ fail((d && d.error) || 'This tag could not be loaded.'); return; }
+      var g = d.tag, rows = [];
+      if (g.piece) rows.push(['Piece', g.piece]);
+      if (g.packets) rows.push(['Packets', g.packets]);
+      if (g.qty) rows.push(['Quantity', g.qty + (g.unit ? ' ' + g.unit : '')]);
+      var done = /^Received/.test(g.status);
+      out.innerHTML = '<div class="id">' + esc(g.id) + ' · ' + (g.kind === 'warehouse' ? 'Warehouse tag' : 'Furnishings tag') + '</div>'
+        + '<h1>' + esc(g.article || '—') + '</h1>' + (g.sku ? '<div class="sku">' + esc(g.sku) + '</div>' : '')
+        + '<div class="status' + (done ? '' : ' wait') + '">' + esc(g.status) + '</div>'
+        + (rows.length ? '<dl>' + rows.map(function(r){ return '<dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd>'; }).join('') + '</dl>' : '')
+        + (g.note ? '<div class="note"><b>Note from the factory</b>' + esc(g.note) + '</div>' : '')
+        + '<h2>History</h2><ol>' + (g.events || []).map(function(e){ return '<li>' + esc(e.what) + '<small>' + when(e.at) + '</small></li>'; }).join('') + '</ol>'
+        + '<a class="staff" href="/#tag/' + encodeURIComponent(g.id) + '">Magari staff: open in Order Bridge</a>';
+    })
+    .catch(function(){ fail('Order Bridge could not be reached. Check the phone’s internet and try again.'); });
+})();
+</script>
+</body>
+</html>
