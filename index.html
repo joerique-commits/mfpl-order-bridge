@@ -11609,6 +11609,7 @@ const lmLogDt = v => { if (!v) return ''; const d = new Date(v); if (isNaN(d)) r
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
 const lmLogWho = (by, at) => by || at ? `${xe(by || '')}${at ? `<div class="cell-sub">${fmtDT(at)}</div>` : ''}` : '';
 // the Dispatch Day columns: heading, screen cell (html), CSV cell(s). Each gets the booking b and its Dispatch Day record r (or null).
+const lmLogDpo = (b, r) => (r.supply || {}).dispatchPo || (r.supply && /milk\s*run/i.test((b && b.vendor) || '') ? 'Not needed (milk run)' : '');   // 9 Dec
 const LM_LOG_COLS = [
   { h:'SO total (incl. GST)', num:true, cell:(b, r) => { const x = ddBalance(r); return x.known ? fmtRupees(x.total) : '<span class="cell-sub">not in Daily PI Revenue</span>'; }, csv:(b, r) => { const x = ddBalance(r); return [x.known ? x.total : '']; } },
   { h:'Balance due', num:true, cell:(b, r) => ddBalance(r).known ? fmtRupees(ddBalance(r).due) : '', csv:(b, r) => [ddBalance(r).known ? ddBalance(r).due : ''] },
@@ -11629,7 +11630,7 @@ const LM_LOG_COLS = [
   { h:'Validated by accounts', heads:['Validated by accounts', 'Validated at', 'Validation note'], cell:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? `${lmLogWho(a.validatedBy, a.validatedAt)}${a.validationNote ? `<div class="cell-sub">${xe(a.validationNote)}</div>` : ''}` : ''; },
     csv:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? [a.validatedBy || '', lmLogDt(a.validatedAt), a.validationNote || ''] : ['', '', '']; } },
   { h:'Dispatch sheet no.', mono:true, cell:(b, r) => xe((r.supply || {}).sheetNo || ''), csv:(b, r) => [(r.supply || {}).sheetNo || ''] },
-  { h:'Dispatch PO', mono:true, cell:(b, r) => xe((r.supply || {}).dispatchPo || ''), csv:(b, r) => [(r.supply || {}).dispatchPo || ''] },
+  { h:'Dispatch PO', mono:true, cell:(b, r) => xe(lmLogDpo(b, r)), csv:(b, r) => [lmLogDpo(b, r)] },
   { h:'Installation PO', mono:true, cell:(b, r) => xe((r.supply || {}).installPo || ''), csv:(b, r) => [(r.supply || {}).installPo || ''] },
   { h:'Invoice no.', mono:true, cell:(b, r) => xe((r.acc || {}).invoiceNo || ''), csv:(b, r) => [(r.acc || {}).invoiceNo || ''] },
   { h:'E-way bill', heads:['E-way bill no.', 'E-way bill not required (reason)'], cell:(b, r) => { const a = r.acc || {}; return a.ewayNo ? `<span class="mono">${xe(a.ewayNo)}</span>` : a.ewayNA ? `Not required<div class="cell-sub">${xe(a.ewayWhy === 'Other' ? a.ewayOther || 'Other' : a.ewayWhy || '')}</div>` : ''; },
@@ -13803,6 +13804,28 @@ function ddBalance(r){
   const total = +h.total || 0, collected = +h.collected || 0;
   return { total, collected, other, due:Math.max(0, +(total - collected - other).toFixed(2)), known:!!DPI_BY_SO[r.so] };
 }
+// 9 Dec (JK): value of the goods on this dispatch, shown next to the whole-SO balance so the COO / Director can judge a part dispatch.
+// For information only: the unpaid amount is still the whole SO's balance. Prices come from the SO PDF uploaded in SO Approvals (the ERP
+// exports carry no item prices), so SOs without one show "not known". Freight and installation lines are not counted. Incl. GST: the line's
+// GST when the PDF shows it per line, otherwise the SO's GST share (total ÷ basic).
+function ddItemsValue(r){
+  let soap = []; try { soap = SOAP; } catch(e){}   // SOAP is declared further down this block
+  const req = (soap || []).find(x => x.so === r.so && x.status !== 'withdrawn' && x.pdf && (x.pdf.lines || []).length);
+  if (!req) return { known:false, why:'this SO has no SO PDF in SO Approvals' };
+  const b = ddBooking(r), items = ((b && b.items) || (r.snap && r.snap.items) || []).filter(i => +i.qty > 0);
+  const P = req.pdf, T = P.totals || {}, gstX = +T.net > 0 && +T.grand > +T.net ? +T.grand / +T.net : 1;
+  const inc = l => +l.tax > 0 ? (+l.net || 0) + (+l.tax) : (+l.net || 0) * gstX, up = v => String(v || '').toUpperCase().trim();
+  let value = 0; const missing = [];
+  items.forEach(i => {
+    let L = P.lines.filter(l => up(l.code) && up(l.code) === up(i.sku));
+    if (!L.length) L = P.lines.filter(l => baseCode(l.code) && baseCode(l.code) === baseCode(i.sku));
+    const q = L.reduce((a, l) => a + (+l.qty || 0), 0);
+    if (!(q > 0)){ missing.push(i.article || i.sku); return; }
+    value += L.reduce((a, l) => a + inc(l), 0) / q * (+i.qty);
+  });
+  return { known:true, value:+value.toFixed(2), missing, n:items.length };
+}
+function ddItemsValueHtml(v){ return v.known ? fmtRupees(v.value) + (v.missing.length ? ` <span class="cell-sub">+ ${v.missing.length} item(s) not on the SO PDF</span>` : '') : '<span class="cell-sub">not known</span>'; }
 function ddShort(r){ return Math.max(0, +(ddBalance(r).due - ddPaid(r)).toFixed(2)); }
 function ddHasShort(r){ return ddShort(r) > 1; }
 function ddApprExpired(r){ return !!(r.approval && !r.approval.decision && new Date(r.approval.expiresAt) < new Date()); }
@@ -13815,7 +13838,9 @@ function ddPayCleared(r){
   return ddApprOk(r) && !!r.approval.validatedAt && (ddNoPay(r) || confirmed);
 }
 function ddNeedsInstall(r){ const b = ddBooking(r); return !!((b && b.installRequired) || SLOT_BOOKINGS.some(x => x.type === 'installation' && x.so === r.so && ['confirmed','completed'].includes(x.status))); }
-function ddSupplyDone(r){ const s = r.supply || {}; return !!(s.sheetNo && s.dispatchPo && (!ddNeedsInstall(r) || s.installPo)); }
+// 9 Dec (JK): the milk run is the company's own truck, so no transport PO is raised. Follows the transporter supply chose on the booking.
+function ddMilkRun(r){ const b = ddBooking(r); return !!(b && /milk\s*run/i.test(b.vendor || '')); }
+function ddSupplyDone(r){ const s = r.supply || {}; return !!(s.sheetNo && (s.dispatchPo || ddMilkRun(r)) && (!ddNeedsInstall(r) || s.installPo)); }
 function ddAccDone(r){ const a = r.acc || {}; return !!(a.invoiceNo && (a.ewayNo || a.ewayNA)); }
 function ddComplete(r){ return !!r && (!!r.override || (ddPayCleared(r) && ddSupplyDone(r) && ddAccDone(r))); }
 function ddClosed(r){ const b = ddBooking(r); return !!(b && ['cancelled','rejected'].includes(b.status)); }
@@ -13834,7 +13859,7 @@ function ddMissing(r){
     else if (!ddApprOk(r)) m.push('a new approval (the shortfall grew)');
     else if (!r.approval.validatedAt) m.push('accounts to validate the approval');
   }
-  if (!ddSupplyDone(r)) m.push('supply: ' + [!(r.supply || {}).sheetNo && 'dispatch sheet no.', !(r.supply || {}).dispatchPo && 'dispatch PO', ddNeedsInstall(r) && !(r.supply || {}).installPo && 'installation PO'].filter(Boolean).join(', '));
+  if (!ddSupplyDone(r)) m.push('supply: ' + [!(r.supply || {}).sheetNo && 'dispatch sheet no.', !(r.supply || {}).dispatchPo && !ddMilkRun(r) && 'dispatch PO', ddNeedsInstall(r) && !(r.supply || {}).installPo && 'installation PO'].filter(Boolean).join(', '));
   if (!ddAccDone(r)) m.push('accounts: invoice no. and e-way bill');
   return m;
 }
@@ -13862,7 +13887,7 @@ function ddEligible(){
 function ddTransportPos(so){ return uniqA(X.poLines.filter(l => (l.linkSo || l.so) === so && FREIGHT_SVC.test(l.name || '')).map(l => l.po)); }
 function ddPoNote(po){ return po && !POL_BY_PO[po] ? ' <span class="pill warn"><span class="dot"></span>not yet in PO Summary</span>' : po ? ' <span class="pill good"><span class="dot"></span>in PO Summary</span>' : ''; }
 function ddApprLink(r){ return location.href.split('#')[0] + '#dispatch-approval/' + encodeURIComponent(r.id) + '/' + r.approval.token; }
-function ddApprMsg(r){ return `Please approve dispatch without full payment for SO ${r.so} (${r.snap.customer}), slot ${fmtDate(r.snap.date)} ${r.snap.window}: balance ${fmtRupees(ddBalance(r).due)}, received ${fmtRupees(ddPaid(r))}, unpaid ${fmtRupees(r.approval.amount)}. Reason: ${r.shortReason || ''}. Link (valid ${48} h): ${ddApprLink(r)}`; }
+function ddApprMsg(r){ const v = ddItemsValue(r); return `Please approve dispatch without full payment for SO ${r.so} (${r.snap.customer}), slot ${fmtDate(r.snap.date)} ${r.snap.window}${v.known ? `, goods on this dispatch ${fmtRupees(v.value)}${v.missing.length ? ` + ${v.missing.length} item(s) not priced` : ''}` : ''}: balance ${fmtRupees(ddBalance(r).due)}, received ${fmtRupees(ddPaid(r))}, unpaid ${fmtRupees(r.approval.amount)}. Reason: ${r.shortReason || ''}. Link (valid ${48} h): ${ddApprLink(r)}`; }
 function ddForm(id){ state.xDdF = state.xDdF || {}; return state.xDdF[id] = state.xDdF[id] || { pay:{ amount:'', date:todayStr(), mode:'', details:'' } }; }
 function ddErr(id, msg, ok){ (state.xDdErr = state.xDdErr || {})[id] = msg ? { msg, ok:!!ok } : null; }
 function ddStepBox(label, st, sub){ return `<div class="x-dd-step ${st}"><div class="t">${st === 'done' ? '✓ ' : st === 'na' ? '— ' : ''}${label}</div><div class="d">${sub}</div></div>`; }
@@ -13886,6 +13911,7 @@ function ddApprovalCard(){
     <div><div class="f-k">SO total (incl. GST)</div><div class="f-v">${fmtRupees(bal.total)}</div></div><div><div class="f-k">Collected (Daily PI Revenue)</div><div class="f-v">${fmtRupees(bal.collected + bal.other)}</div></div>
     <div><div class="f-k">Received for this dispatch</div><div class="f-v">${fmtRupees(ddPaid(r))}</div></div><div><div class="f-k">Unpaid — to approve</div><div class="f-v"><b>${fmtRupees(a.amount)}</b></div></div>
     <div><div class="f-k">Items</div><div class="f-v">${(r.snap.items || []).map(i => xe(i.article) + ' × ' + i.qty).join(', ')}</div></div>
+    <div><div class="f-k">Goods on this dispatch (incl. GST)</div><div class="f-v">${ddItemsValueHtml(ddItemsValue(r))}</div></div>
     <div><div class="f-k">Reason (sales)</div><div class="f-v">${xe(r.shortReason || '')}</div></div><div><div class="f-k">Requested by</div><div class="f-v">${xe(a.createdBy)} · ${fmtDT(a.createdAt)}</div></div></div>`;
   if (a.decision) return box(`Dispatch without full payment — ${a.decision}`, `<div class="ac-sub">${xe(a.by)} (${xe(a.byTitle)}) · ${fmtDT(a.at)}${a.comments ? ' — “' + xe(a.comments) + '”' : ''}</div>
     <div class="x-sr-msg ${a.decision === 'approved' ? '' : 'warn'}" style="margin-top:8px;">${a.decision === 'approved' ? (a.validatedAt ? `Validated by accounts (${xe(a.validatedBy)}). ` : 'Next: accounts validate this approval in Dispatch Day (it is in their notifications). ') + 'Supply\'s ERP numbers and accounts\' invoice + e-way bill follow.' : 'Sales can give a new reason and send a fresh link, or collect the balance.'}</div>${facts}`);
@@ -13914,12 +13940,14 @@ function ddStartForm(){
 function ddPaySection(r, ro){
   const bal = ddBalance(r), p = r.pay || {}, f = ddForm(r.id); const noPay = ddNoPay(r);
   const edit = !ro && ddCan('sales') && (!p.status || p.status === 'draft' || p.status === 'sent_back' || (noPay && p.status !== 'confirmed'));
-  const short = ddShort(r);
+  const short = ddShort(r), iv = ddItemsValue(r);
   return `<div class="x-dd-sec"><div class="x-dd-h">1 · Balance payment <span class="cell-sub">(sales → accounts)</span></div>
     <div class="x-dd-kv"><div><span>SO total (incl. GST)</span>${fmtRupees(bal.total)}</div><div><span>Collected per Daily PI Revenue</span>${fmtRupees(bal.collected)}</div>
       ${bal.other ? `<div><span>Confirmed on other dispatches since</span>${fmtRupees(bal.other)}</div>` : ''}<div><span>Balance due</span><b>${fmtRupees(bal.due)}</b></div>
-      <div><span>Received for this dispatch</span>${fmtRupees(ddPaid(r))}</div><div><span>Unpaid</span><b class="${short > 1 ? 'x-dd-red' : ''}">${fmtRupees(short)}</b></div></div>
-    <div class="cell-sub">Balance from Daily PI Revenue as of the data built ${fmtDT(X.builtAt)}.</div>
+      <div><span>Received for this dispatch</span>${fmtRupees(ddPaid(r))}</div><div><span>Unpaid</span><b class="${short > 1 ? 'x-dd-red' : ''}">${fmtRupees(short)}</b></div>
+      <div><span>Goods on this dispatch (incl. GST)</span>${ddItemsValueHtml(iv)}</div></div>
+    <div class="cell-sub">Balance from Daily PI Revenue as of the data built ${fmtDT(X.builtAt)}. The unpaid amount is worked out on the whole SO.
+      ${iv.known ? `Goods value from the SO PDF in SO Approvals, without freight or installation charges${iv.missing.length ? `; not on the PDF: ${xe(iv.missing.join(', '))}` : ''}.` : `Goods value not known: ${iv.why}.`}</div>
     ${(r.payments || []).length ? `<table class="grid-table x-compact" style="margin-top:8px;"><thead><tr><th class="num">Amount</th><th>Date · mode</th><th>Transaction details</th>${edit ? '<th></th>' : ''}</tr></thead><tbody>
       ${r.payments.map((x, i) => `<tr><td class="num">${fmtRupees(x.amount)}</td><td>${fmtDate(x.date)}<div class="cell-sub">${xe(x.mode)}</div></td><td><div style="white-space:pre-wrap;">${xe(x.details)}</div></td>${edit ? `<td><button class="btn-text" data-xdd-paydel="${r.id}:${i}">Remove</button></td>` : ''}</tr>`).join('')}</tbody></table>` : ''}
     ${edit ? `<div class="x-dd-payform"><input type="number" min="0" step="0.01" placeholder="Amount ₹" data-xdd-pf="${r.id}:amount" value="${xe(f.pay.amount)}">
@@ -13961,10 +13989,10 @@ function ddSupplySection(r, ro){
     ${val && !list.includes(val) || f[key + 'Other'] ? `<input data-xdd-sf="${r.id}:${key}" placeholder="PO number" value="${xe(val)}" style="margin-top:4px;">` : ''}`;
   return `<div class="x-dd-sec"><div class="x-dd-h">3 · ERP numbers <span class="cell-sub">(supply)</span></div>
     ${edit ? `<div class="field-grid"><div class="field"><label>Dispatch sheet no. (ERP) <span class="req">*</span></label><input data-xdd-sf="${r.id}:sheet" value="${xe(f.sheet)}"></div>
-      <div class="field"><label>Dispatch PO no. <span class="req">*</span></label>${sel('dpo', tps, f.dpo, tps.length ? 'Transport POs for this SO…' : 'No transport PO in PO Summary yet')}</div>
+      <div class="field"><label>Dispatch PO no. ${ddMilkRun(r) ? '<span class="opt">(not needed — the booking goes by milk run)</span>' : '<span class="req">*</span>'}</label>${sel('dpo', tps, f.dpo, tps.length ? 'Transport POs for this SO…' : 'No transport PO in PO Summary yet')}</div>
       <div class="field"><label>Installation PO no. ${ni ? '<span class="req">*</span>' : '<span class="opt">(not needed — no installation on this dispatch)</span>'}</label>${sel('ipo', ips, f.ipo, ips.length ? 'Installation POs for this SO…' : 'No installation PO in PO Summary yet')}</div></div>
       <button class="btn btn-primary btn-sm" data-xdd-supsave="${r.id}" style="margin-top:8px;">Save ERP numbers</button>`
-    : s.sheetNo ? `<div class="x-dd-kv"><div><span>Dispatch sheet no.</span><span class="mono">${xe(s.sheetNo)}</span></div><div><span>Dispatch PO</span><span class="mono">${xe(s.dispatchPo)}</span>${ddPoNote(s.dispatchPo)}</div>
+    : s.sheetNo ? `<div class="x-dd-kv"><div><span>Dispatch sheet no.</span><span class="mono">${xe(s.sheetNo)}</span></div><div><span>Dispatch PO</span>${s.dispatchPo ? `<span class="mono">${xe(s.dispatchPo)}</span>${ddPoNote(s.dispatchPo)}` : ddMilkRun(r) ? '— <span class="cell-sub">not needed (milk run)</span>' : '<b class="x-dd-red">needed</b>'}</div>
       <div><span>Installation PO</span>${s.installPo ? `<span class="mono">${xe(s.installPo)}</span>${ddPoNote(s.installPo)}` : ni ? '<b class="x-dd-red">needed</b>' : '—'}</div></div><div class="cell-sub">by ${xe(s.by)} · ${fmtDT(s.at)}</div>
       ${!ro && ddCan('supply') && !ddDispatched(r) ? `<button class="btn-text" data-xdd-supedit="${r.id}">Edit</button>` : ''}` : '<span class="cell-sub">Supply haven\'t entered the ERP numbers yet.</span>'}</div>`;
 }
@@ -14140,13 +14168,15 @@ extraWiring.push(() => {
   by('[data-xdd-supsave]').forEach(btn => btn.addEventListener('click', () => { const id = btn.dataset.xddSupsave, r = R(id), f = ddForm(id); if (!r || !ddCan('supply')) return;
     const po = v => /^\d{10,20}$/.test(String(v || '').replace(/\s/g, ''));
     if (String(f.sheet || '').trim().length < 3) return fail(id, 'Enter the ERP dispatch sheet number.');
-    if (!po(f.dpo)) return fail(id, 'Choose or type the dispatch PO number (digits only).');
+    const dpo = String(f.dpo || '').replace(/\s/g, '');
+    if (!ddMilkRun(r) && !po(dpo)) return fail(id, 'Choose or type the dispatch PO number (digits only).');
+    if (dpo && !po(dpo)) return fail(id, 'The dispatch PO should be digits only.');
     if (ddNeedsInstall(r) && !po(f.ipo)) return fail(id, 'This dispatch needs installation — choose or type the installation PO number.');
     if (f.ipo && !po(f.ipo)) return fail(id, 'The installation PO should be digits only.');
-    if (ddList().some(x => x !== r && (x.supply || {}).dispatchPo === f.dpo.replace(/\s/g, ''))) return fail(id, 'That dispatch PO is already used on another dispatch.');
-    r.supply = { sheetNo:String(f.sheet).trim(), dispatchPo:f.dpo.replace(/\s/g, ''), installPo:(f.ipo || '').replace(/\s/g, ''), by:actingUserName(), at:nowIso() };
+    if (dpo && ddList().some(x => x !== r && (x.supply || {}).dispatchPo === dpo)) return fail(id, 'That dispatch PO is already used on another dispatch.');
+    r.supply = { sheetNo:String(f.sheet).trim(), dispatchPo:dpo, installPo:(f.ipo || '').replace(/\s/g, ''), by:actingUserName(), at:nowIso() };
     const b = ddBooking(r); if (b && r.supply.installPo && b.installPo !== r.supply.installPo){ b.installPo = r.supply.installPo; }   // one shared installation PO with the booking
-    ddLog(r, `ERP numbers: sheet ${r.supply.sheetNo}, dispatch PO ${r.supply.dispatchPo}${r.supply.installPo ? ', installation PO ' + r.supply.installPo : ''}`); f.supEdit = false; f.sheet = null; ddErr(id, null); ddCommit(); }));
+    ddLog(r, `ERP numbers: sheet ${r.supply.sheetNo}, ${r.supply.dispatchPo ? 'dispatch PO ' + r.supply.dispatchPo : 'no dispatch PO (milk run)'}${r.supply.installPo ? ', installation PO ' + r.supply.installPo : ''}`); f.supEdit = false; f.sheet = null; ddErr(id, null); ddCommit(); }));
   // accounts
   by('[data-xdd-af]').forEach(el => el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', e => { const [id, k] = el.dataset.xddAf.split(':'); const f = ddForm(id);
     if (k === 'ewayNA'){ f.ewayNA = e.target.checked; if (f.ewayNA) f.eway = ''; renderAll(); } else if (k === 'ewayWhy'){ f.ewayWhy = e.target.value; renderAll(); } else f[k] = e.target.value; }));
