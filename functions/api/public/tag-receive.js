@@ -14,7 +14,7 @@ import { lockedMinutesLeft, recordFailure, clearFailures } from '../../_lib/logi
 import { checkTagLink, findTag, receiveOptions, findInList, pinKey, partyFailId } from '../../_lib/tag-scan.js';
 
 const str = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
-const num = (v, lo, hi) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? Math.round(x * 1e6) / 1e6 : null; };
+const num = (v, lo, hi) => { if (v == null || v === '' || typeof v === 'boolean') return null; const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? Math.round(x * 1e6) / 1e6 : null; };
 
 export async function onRequestPost({ request }) {
   const url = new URL(request.url);

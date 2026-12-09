@@ -53,7 +53,7 @@
   function when(iso){ if (!iso) return ''; var d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso); if (isNaN(d)) return esc(iso);
     return d.toLocaleString('en-IN', { day:'2-digit', month:'short', year:'numeric', hour: iso.length === 10 ? undefined : '2-digit', minute: iso.length === 10 ? undefined : '2-digit', timeZone:'Asia/Kolkata' }); }
   var LS = { get:function(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } }, set:function(k, v){ try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch(e){} } };
-  function api(method, body){ return fetch('/api/public/tag' + (method === 'POST' ? '-receive' : '') + '?t=' + encodeURIComponent(t) + '&k=' + encodeURIComponent(k), method === 'POST' ? { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) } : { cache:'no-store' })
+  function api(method, body, what){ return fetch('/api/public/tag' + (method === 'POST' ? '-' + what : '') + '?t=' + encodeURIComponent(t) + '&k=' + encodeURIComponent(k), method === 'POST' ? { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) } : { cache:'no-store' })
     .then(function(r){ return r.json().catch(function(){ return { error:'Order Bridge could not be reached. Try again in a minute.' }; }); }); }
   function receiveHtml(rc){
     var locs = rc.locations || [], pick = locs.filter(function(l){ return l.name === rc.to; })[0] || locs[0] || {};
@@ -63,22 +63,32 @@
       + '<label for="r_loc">Received at</label><select id="r_loc">' + locs.map(function(l){ return '<option value="' + esc(l.id) + '"' + (l.id === pick.id ? ' selected' : '') + '>' + esc(l.name) + '</option>'; }).join('') + '</select>'
       + '<label class="chk"><input type="checkbox" id="r_keep" ' + (LS.get('obt_pin') || !LS.get('obt_name') ? 'checked' : '') + '> Remember my PIN and name on this phone</label>'
       + '<p style="margin-top:10px;">When you press the button, your phone will ask to share its location. Please allow it.</p>'
-      + '<div id="r_err" class="err"></div><button id="r_go">Confirm received</button></div>';
+      + '<div id="r_err" class="err"></div><button id="r_go" data-what="receive">Confirm received</button></div>';
+  }
+  // delivery staff at the client's site (step 3): no place to choose, the booking says where
+  function deliverHtml(dv){
+    return '<div class="recv" id="recv"><h3>Delivering this to the client?</h3><p>This piece is on the delivery for ' + when(dv.date) + (dv.window ? ', ' + esc(dv.window) : '') + '. Scan it at the client\u2019s site to record that it was delivered.</p>'
+      + '<label for="r_pin">Your PIN</label><input id="r_pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" value="' + esc(LS.get('obt_pin')) + '" placeholder="The digits Magari gave you">'
+      + '<label for="r_name">Your name</label><input id="r_name" maxlength="60" autocomplete="name" value="' + esc(LS.get('obt_name')) + '">'
+      + '<label class="chk"><input type="checkbox" id="r_keep" ' + (LS.get('obt_pin') || !LS.get('obt_name') ? 'checked' : '') + '> Remember my PIN and name on this phone</label>'
+      + '<p style="margin-top:10px;">When you press the button, your phone will ask to share its location. Please allow it.</p>'
+      + '<div id="r_err" class="err"></div><button id="r_go" data-what="deliver">Confirm delivered here</button></div>';
   }
   function wireReceive(){
     var go = document.getElementById('r_go'); if (!go) return;
     go.addEventListener('click', function(){
-      var pin = document.getElementById('r_pin').value.trim(), name = document.getElementById('r_name').value.trim(), loc = document.getElementById('r_loc').value, keep = document.getElementById('r_keep').checked, err = document.getElementById('r_err');
+      var what = go.getAttribute('data-what'), label = what === 'deliver' ? 'Confirm delivered here' : 'Confirm received', locEl = document.getElementById('r_loc');
+      var pin = document.getElementById('r_pin').value.trim(), name = document.getElementById('r_name').value.trim(), loc = locEl ? locEl.value : '', keep = document.getElementById('r_keep').checked, err = document.getElementById('r_err');
       if (!/^\d{4,8}$/.test(pin)){ err.textContent = 'Enter your PIN (the digits Magari gave you).'; return; }
       if (name.length < 2){ err.textContent = 'Enter your name.'; return; }
       err.textContent = ''; go.disabled = true; go.textContent = 'Getting your location…';
       var sent = false;
       function send(gps, why){ if (sent) return; sent = true; go.textContent = 'Saving…';
-        api('POST', { pin:pin, name:name, loc:loc, gps:gps, gpsWhy:why || '' }).then(function(d){
-          if (!d || d.error || !d.ok){ go.disabled = false; go.textContent = 'Confirm received'; err.textContent = (d && d.error) || 'It could not be saved. Try again.'; if (d && /PIN/.test(d.error || '')) LS.set('obt_pin', ''); return; }
+        api('POST', { pin:pin, name:name, loc:loc, gps:gps, gpsWhy:why || '' }, what).then(function(d){
+          if (!d || d.error || !d.ok){ go.disabled = false; go.textContent = label; err.textContent = (d && d.error) || 'It could not be saved. Try again.'; if (d && /PIN/.test(d.error || '')) LS.set('obt_pin', ''); return; }
           LS.set('obt_name', keep ? name : ''); LS.set('obt_pin', keep ? pin : '');
-          load('Received at ' + d.location + '. Receipt ' + d.receiptNo + '. Thank you.');
-        }).catch(function(){ go.disabled = false; go.textContent = 'Confirm received'; err.textContent = 'Order Bridge could not be reached. Check the phone\u2019s internet and try again.'; });
+          load(what === 'deliver' ? 'Delivery recorded. Thank you.' : 'Received at ' + d.location + '. Receipt ' + d.receiptNo + '. Thank you.');
+        }).catch(function(){ go.disabled = false; go.textContent = label; err.textContent = 'Order Bridge could not be reached. Check the phone\u2019s internet and try again.'; });
       }
       if (!navigator.geolocation){ send(null, 'phone has no location'); return; }
       var timer = setTimeout(function(){ send(null, 'timed out'); }, 12000);
@@ -95,7 +105,7 @@
       if (g.piece) rows.push(['Piece', g.piece]);
       if (g.packets) rows.push(['Packets', g.packets]);
       if (g.qty) rows.push(['Quantity', g.qty + (g.unit ? ' ' + g.unit : '')]);
-      var done = /^Received/.test(g.status);
+      var done = /^(Received|Scanned at the client)/.test(g.status);
       out.innerHTML = '<div class="id">' + esc(g.id) + ' · ' + (g.kind === 'warehouse' ? 'Warehouse tag' : 'Furnishings tag') + '</div>'
         + '<h1>' + esc(g.article || '—') + '</h1>' + (g.sku ? '<div class="sku">' + esc(g.sku) + '</div>' : '')
         + '<div class="status' + (done ? '' : ' wait') + '">' + esc(g.status) + '</div>'
@@ -103,7 +113,7 @@
         + (g.note ? '<div class="note"><b>Note from the factory</b>' + esc(g.note) + '</div>' : '')
         + '<h2>History</h2><ol>' + (g.events || []).map(function(e){ return '<li>' + esc(e.what) + '<small>' + when(e.at) + '</small></li>'; }).join('') + '</ol>'
         + (okMsg ? '<div class="ok">' + esc(okMsg) + '</div>' : '')
-        + (d.receive ? receiveHtml(d.receive) : '')
+        + (d.receive ? receiveHtml(d.receive) : d.deliver ? deliverHtml(d.deliver) : '')
         + '<a class="staff" href="/#tag/' + encodeURIComponent(g.id) + '">Magari staff: open in Order Bridge</a>';
       wireReceive();
     })
