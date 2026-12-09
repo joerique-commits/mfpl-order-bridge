@@ -11629,6 +11629,9 @@ const LM_LOG_COLS = [
   { h:'Approver comments', w:180, cell:(b, r) => { const a = lmLogAppr(r); return a && a.decision ? xe(a.comments || '') : ''; }, csv:(b, r) => { const a = lmLogAppr(r); return [a && a.decision ? a.comments || '' : '']; } },
   { h:'Validated by accounts', heads:['Validated by accounts', 'Validated at', 'Validation note'], cell:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? `${lmLogWho(a.validatedBy, a.validatedAt)}${a.validationNote ? `<div class="cell-sub">${xe(a.validationNote)}</div>` : ''}` : ''; },
     csv:(b, r) => { const a = lmLogAppr(r); return a && a.validatedAt ? [a.validatedBy || '', lmLogDt(a.validatedAt), a.validationNote || ''] : ['', '', '']; } },
+  { h:'Written off by accounts', heads:['Written off by accounts', 'Written off by', 'Written off at', 'Write-off reason'], num:true,
+    cell:(b, r) => { const w = r.writeOff; return w ? `${fmtRupees(w.amount)}<div class="cell-sub">${xe(w.by || '')} · ${fmtDT(w.at)}</div><div class="cell-sub">${xe(w.reason || '')}</div>` : ''; },
+    csv:(b, r) => { const w = r.writeOff; return w ? [+w.amount || 0, w.by || '', lmLogDt(w.at), w.reason || ''] : ['', '', '', '']; } },
   { h:'Dispatch sheet no.', mono:true, cell:(b, r) => xe((r.supply || {}).sheetNo || ''), csv:(b, r) => [(r.supply || {}).sheetNo || ''] },
   { h:'Dispatch PO', mono:true, cell:(b, r) => xe(lmLogDpo(b, r)), csv:(b, r) => [lmLogDpo(b, r)] },
   { h:'Installation PO', mono:true, cell:(b, r) => xe((r.supply || {}).installPo || ''), csv:(b, r) => [(r.supply || {}).installPo || ''] },
@@ -13782,7 +13785,7 @@ function ddNotifyRule(text){
   const R = [[/^Started/, ['accounts','supply'], false], [/^Payment submitted/, ['accounts'], false], [/^Accounts confirmed receipt/, ['sales','supply'], false],
     [/^Accounts sent the payment back/, ['sales'], true], [/^Sales reopened/, ['accounts'], false], [/^Approval link created/, ['approver','accounts'], false],
     [/^Approval link withdrawn/, ['approver','accounts'], false], [/ approved dispatch without full payment/, ['sales','accounts','supply'], false],
-    [/ rejected dispatch without full payment/, ['sales','accounts','supply'], true], [/^Accounts validated the approval/, ['sales','supply'], false],
+    [/ rejected dispatch without full payment/, ['sales','accounts','supply'], true], [/^Accounts validated the approval/, ['sales','supply'], false], [/^Accounts wrote off/, ['sales','supply'], false], [/^Accounts undid the write-off/, ['sales','supply'], true],
     [/^ERP numbers/, ['accounts','sales'], false], [/^Invoice /, ['supply','sales'], true], [/^Admin override/, ['sales','supply','accounts'], true], [/^Linked to booking/, ['supply','accounts'], false]];
   return R.find(([re]) => re.test(text)) || null;
 }
@@ -13801,8 +13804,9 @@ function ddBalance(r){
   const h = DPI_BY_SO[r.so] || {}; const built = X.builtAt || '';
   // payments accounts confirmed on other dispatches of this SO after this data build aren't in "collected" yet
   const other = ddList().filter(x => x !== r && x.so === r.so && x.pay && x.pay.status === 'confirmed' && (x.pay.at || '') > built).reduce((n, x) => n + ddPaid(x), 0);
+  const woOther = ddList().filter(x => x !== r && x.so === r.so && x.writeOff).reduce((n, x) => n + (+x.writeOff.amount || 0), 0);   // 9 Dec: written off on earlier dispatches
   const total = +h.total || 0, collected = +h.collected || 0;
-  return { total, collected, other, due:Math.max(0, +(total - collected - other).toFixed(2)), known:!!DPI_BY_SO[r.so] };
+  return { total, collected, other, woOther, due:Math.max(0, +(total - collected - other - woOther).toFixed(2)), known:!!DPI_BY_SO[r.so] };
 }
 // 9 Dec (JK): value of the goods on this dispatch, shown next to the whole-SO balance so the COO / Director can judge a part dispatch.
 // For information only: the unpaid amount is still the whole SO's balance. Prices come from the SO PDF uploaded in SO Approvals (the ERP
@@ -13826,7 +13830,15 @@ function ddItemsValue(r){
   return { known:true, value:+value.toFixed(2), missing, n:items.length };
 }
 function ddItemsValueHtml(v){ return v.known ? fmtRupees(v.value) + (v.missing.length ? ` <span class="cell-sub">+ ${v.missing.length} item(s) not on the SO PDF</span>` : '') : '<span class="cell-sub">not known</span>'; }
-function ddShort(r){ return Math.max(0, +(ddBalance(r).due - ddPaid(r)).toFixed(2)); }
+function ddShort(r){ return Math.max(0, +(ddBalance(r).due - ddPaid(r) - ddWo(r)).toFixed(2)); }
+// 9 Dec (JK): accounts may write off a shortfall up to N% of the SO value (incl. GST; admin setting in SO Approvals › Settings, default 9),
+// counted across all dispatches of the SO. Above that it needs the COO / Director as before. The invoice stays at the full SO value.
+function ddWo(r){ return r && r.writeOff ? +r.writeOff.amount || 0 : 0; }
+function ddWoPct(){ let v = null; try { v = soapSet().ddWriteOffPct; } catch(e){} return v == null || v === '' || !isFinite(+v) ? 9 : Math.max(0, +v); }
+function ddWoCap(r){ const pct = ddWoPct(), cap = +(ddBalance(r).total * pct / 100).toFixed(2);
+  const used = ddList().filter(x => x !== r && x.so === r.so && x.writeOff).reduce((n, x) => n + (+x.writeOff.amount || 0), 0);
+  return { pct, cap, used, left:Math.max(0, +(cap - used).toFixed(2)) }; }
+function ddWoCan(r){ return ddHasShort(r) && !(r.approval && r.approval.decision === 'approved' && ddApprOk(r)) && ddWo(r) + ddShort(r) <= ddWoCap(r).left + 0.5; }
 function ddHasShort(r){ return ddShort(r) > 1; }
 function ddApprExpired(r){ return !!(r.approval && !r.approval.decision && new Date(r.approval.expiresAt) < new Date()); }
 function ddApprOk(r){ return !!(r.approval && r.approval.decision === 'approved' && ddShort(r) <= (+r.approval.amount || 0) + 1); }
@@ -13834,7 +13846,7 @@ function ddApprOk(r){ return !!(r.approval && r.approval.decision === 'approved'
 function ddNoPay(r){ return ddHasShort(r) && !(r.payments || []).length; }
 function ddPayCleared(r){
   const confirmed = !!(r.pay && r.pay.status === 'confirmed');
-  if (!ddHasShort(r)) return confirmed;
+  if (!ddHasShort(r)) return confirmed || (!!r.writeOff && !(r.payments || []).length);
   return ddApprOk(r) && !!r.approval.validatedAt && (ddNoPay(r) || confirmed);
 }
 function ddNeedsInstall(r){ const b = ddBooking(r); return !!((b && b.installRequired) || SLOT_BOOKINGS.some(x => x.type === 'installation' && x.so === r.so && ['confirmed','completed'].includes(x.status))); }
@@ -13854,7 +13866,7 @@ function ddMissing(r){
   else if (p.status === 'sent_back') m.push('payment sent back to sales');
   else if (p.status === 'submitted') m.push('accounts to confirm the payment');
   if (ddHasShort(r)){
-    if (!r.approval || r.approval.decision === 'rejected' || ddApprExpired(r)) m.push(`COO / Director approval for ${fmtRupees(ddShort(r))} unpaid`);
+    if (!r.approval || r.approval.decision === 'rejected' || ddApprExpired(r)) m.push(ddWoCan(r) ? `accounts to write off ${fmtRupees(ddShort(r))} unpaid (within the ${ddWoPct()}% limit), or COO / Director approval` : `COO / Director approval for ${fmtRupees(ddShort(r))} unpaid`);
     else if (!r.approval.decision) m.push('waiting for the COO / Director approval');
     else if (!ddApprOk(r)) m.push('a new approval (the shortfall grew)');
     else if (!r.approval.validatedAt) m.push('accounts to validate the approval');
@@ -13873,8 +13885,8 @@ function ddCan(who){
 function ddNeedsMe(r){
   if (ddClosed(r) || ddDispatched(r)) return false;
   const role = state.role, p = r.pay || {}, any = role === 'admin';
-  const sales = (!ddNoPay(r) && (!p.status || p.status === 'draft' || p.status === 'sent_back')) || (ddHasShort(r) && (!r.approval || r.approval.decision === 'rejected' || ddApprExpired(r) || (r.approval.decision === 'approved' && !ddApprOk(r))));
-  const acc = (!ddNoPay(r) && p.status === 'submitted') || (ddHasShort(r) && ddApprOk(r) && !r.approval.validatedAt) || (ddPayCleared(r) && ddSupplyDone(r) && !ddAccDone(r));
+  const sales = (!ddNoPay(r) && (!p.status || p.status === 'draft' || p.status === 'sent_back')) || (ddHasShort(r) && !ddWoCan(r) && (!r.approval || r.approval.decision === 'rejected' || ddApprExpired(r) || (r.approval.decision === 'approved' && !ddApprOk(r))));
+  const acc = (!ddNoPay(r) && p.status === 'submitted') || (ddHasShort(r) && ddApprOk(r) && !r.approval.validatedAt) || (ddPayCleared(r) && ddSupplyDone(r) && !ddAccDone(r)) || (ddWoCan(r) && !(r.approval && !r.approval.decision && !ddApprExpired(r)));
   const sup = !ddSupplyDone(r) || ddComplete(r);
   const appr = !!(r.approval && !r.approval.decision && !ddApprExpired(r));
   if (appr && role === state.role && role !== 'approver' && xAprNamed('dd') && !xAprSelf('dd', r)) return true; if (role === 'sales') return !r.override && sales; if (role === 'accounts') return !r.override && acc; if (role === 'supply') return sup; if (role === 'approver') return appr;
@@ -13944,7 +13956,8 @@ function ddPaySection(r, ro){
   return `<div class="x-dd-sec"><div class="x-dd-h">1 · Balance payment <span class="cell-sub">(sales → accounts)</span></div>
     <div class="x-dd-kv"><div><span>SO total (incl. GST)</span>${fmtRupees(bal.total)}</div><div><span>Collected per Daily PI Revenue</span>${fmtRupees(bal.collected)}</div>
       ${bal.other ? `<div><span>Confirmed on other dispatches since</span>${fmtRupees(bal.other)}</div>` : ''}<div><span>Balance due</span><b>${fmtRupees(bal.due)}</b></div>
-      <div><span>Received for this dispatch</span>${fmtRupees(ddPaid(r))}</div><div><span>Unpaid</span><b class="${short > 1 ? 'x-dd-red' : ''}">${fmtRupees(short)}</b></div>
+      ${bal.woOther ? `<div><span>Written off on other dispatches</span>${fmtRupees(bal.woOther)}</div>` : ''}<div><span>Received for this dispatch</span>${fmtRupees(ddPaid(r))}</div>
+      ${r.writeOff ? `<div><span>Written off by accounts</span>${fmtRupees(ddWo(r))}</div>` : ''}<div><span>Unpaid</span><b class="${short > 1 ? 'x-dd-red' : ''}">${fmtRupees(short)}</b></div>
       <div><span>Goods on this dispatch (incl. GST)</span>${ddItemsValueHtml(iv)}</div></div>
     <div class="cell-sub">Balance from Daily PI Revenue as of the data built ${fmtDT(X.builtAt)}. The unpaid amount is worked out on the whole SO.
       ${iv.known ? `Goods value from the SO PDF in SO Approvals, without freight or installation charges${iv.missing.length ? `; not on the PDF: ${xe(iv.missing.join(', '))}` : ''}.` : `Goods value not known: ${iv.why}.`}</div>
@@ -13964,8 +13977,15 @@ function ddPaySection(r, ro){
     ${!ro && ddCan('sales') && p.status === 'confirmed' && !ddAccDone(r) ? `<button class="btn-text" data-xdd-payedit="${r.id}" style="margin-top:6px;">Add or change payments (accounts re-confirm)</button>` : ''}</div>`;
 }
 function ddApprSection(r, ro){
-  if (!ddHasShort(r) && !r.approval) return '';
+  if (!ddHasShort(r) && !r.approval && !r.writeOff) return '';
   const a = r.approval; const f = ddForm(r.id); const canS = !ro && ddCan('sales');
+  const W = ddWoCap(r), wo = r.writeOff, woCan = ddWoCan(r), canA = !ro && ddCan('accounts');
+  const woHtml = (wo ? `<div style="margin-top:8px;"><span class="pill good"><span class="dot"></span>Written off by accounts</span> <span class="cell-sub">${fmtRupees(wo.amount)} · ${xe(wo.by)} · ${fmtDT(wo.at)} — “${xe(wo.reason)}”</span>
+      ${canA && !ddAccDone(r) && !ddDispatched(r) ? ` <button class="btn-text" data-xdd-woundo="${r.id}">Undo write-off</button>` : ''}</div>` : '')
+    + (ddHasShort(r) && woCan && canA ? `<div class="x-dd-act" style="margin-top:8px;"><input data-xdd-wonote="${r.id}" placeholder="Reason for the write-off (3+ words)" value="${xe(f.woNote || '')}"><button class="btn btn-primary btn-sm" data-xdd-wo="${r.id}">Write off ${fmtRupees(ddShort(r))}</button></div>
+      <div class="cell-sub">Accounts can write off up to ${W.pct}% of the SO value (${fmtRupees(W.cap)}${W.used ? `; ${fmtRupees(W.used)} already written off on other dispatches` : ''}) instead of a COO / Director approval. The invoice is still raised for the full SO value.</div>`
+    : ddHasShort(r) && woCan ? `<div class="cell-sub" style="margin-top:6px;">Within the accounts write-off limit (${W.pct}% of the SO value): accounts can write this off, or a COO / Director can approve it.</div>`
+    : ddHasShort(r) && W.pct > 0 ? `<div class="cell-sub" style="margin-top:6px;">Above the accounts write-off limit (${W.pct}% of the SO value, ${fmtRupees(Math.max(0, W.left - ddWo(r)))} left on this SO), so a COO / Director must approve it.</div>` : '');
   const needNew = !a || a.decision === 'rejected' || ddApprExpired(r) || (a.decision === 'approved' && !ddApprOk(r));
   let body = '';
   if (a && !a.decision && !ddApprExpired(r)) body = `<span class="pill warn"><span class="dot"></span>Waiting for the COO / Director</span> <span class="cell-sub">${fmtRupees(a.amount)} unpaid · link by ${xe(a.createdBy)} · expires ${fmtDT(a.expiresAt)}</span>
@@ -13976,8 +13996,8 @@ function ddApprSection(r, ro){
       : !ro && ddCan('accounts') ? `<div class="x-dd-act"><input data-xdd-valnote="${r.id}" placeholder="Note (optional)" value="${xe(f.valNote || '')}"><button class="btn btn-primary btn-sm" data-xdd-validate="${r.id}">Validate approval</button></div>` : '<div class="cell-sub" style="margin-top:4px;">Waiting for accounts to validate the approval.</div>'}`;
   else if (a && a.decision === 'rejected') body = `<span class="pill critical"><span class="dot"></span>Rejected by ${xe(a.by)}</span> <span class="cell-sub">${fmtDT(a.at)} — “${xe(a.comments || '')}”</span>`;
   else if (a && ddApprExpired(r)) body = '<span class="pill critical"><span class="dot"></span>Link expired</span>';
-  else body = `<span class="cell-sub">${fmtRupees(ddShort(r))} is unpaid, so a COO / Director must approve dispatching without it.</span>`;
-  return `<div class="x-dd-sec"><div class="x-dd-h">2 · Approval to dispatch without full payment <span class="cell-sub">(sales → COO / Director → accounts)</span></div>${body}
+  else if (ddHasShort(r)) body = `<span class="cell-sub">${fmtRupees(ddShort(r))} is unpaid, so ${woCan ? 'accounts must write it off or ' : ''}a COO / Director must approve dispatching without it.</span>`;
+  return `<div class="x-dd-sec"><div class="x-dd-h">2 · Approval to dispatch without full payment <span class="cell-sub">(sales → COO / Director → accounts, or an accounts write-off)</span></div>${body}${woHtml}
     ${canS && ddHasShort(r) && needNew ? `<div class="x-dd-act" style="margin-top:8px;"><textarea rows="2" data-xdd-reason="${r.id}" placeholder="Why dispatch before the balance is paid? (3+ words — the approver sees this)">${xe(f.reason != null ? f.reason : r.shortReason || '')}</textarea><button class="btn btn-primary btn-sm" data-xdd-mklink="${r.id}">Create approval link</button></div>` : ''}</div>`;
 }
 function ddSupplySection(r, ro){
@@ -14015,14 +14035,14 @@ function ddCard(r){
   const ro = ddClosed(r); const p = r.pay || {}; const err = (state.xDdErr || {})[r.id];
   const relink = !b && ddCan('sales') ? SLOT_BOOKINGS.filter(x => x.type === 'dispatch' && x.so === r.so && ['requested','confirmed'].includes(x.status) && !ddFor(x.id)) : [];
   const payS = ddPayCleared(r) ? 'done' : p.status === 'submitted' ? 'wait' : p.status === 'confirmed' ? 'done' : 'todo';
-  const apS = !ddHasShort(r) ? 'na' : ddApprOk(r) && r.approval.validatedAt ? 'done' : r.approval && !r.approval.decision && !ddApprExpired(r) ? 'wait' : 'todo';
+  const apS = r.writeOff && !ddHasShort(r) ? 'done' : !ddHasShort(r) ? 'na' : ddApprOk(r) && r.approval.validatedAt ? 'done' : r.approval && !r.approval.decision && !ddApprExpired(r) ? 'wait' : 'todo';
   const miss = ddMissing(r);
   return `<div class="card x-dd-card${open ? ' open' : ''}">
     <div class="x-dd-top" data-xdd-toggle="${r.id}"><div><div class="cell-primary">${open ? '−' : '+'} SO ${r.so} · ${xe(r.snap.customer)}</div><div class="cell-sub">Dispatch ${fmtDate(r.snap.date)}, ${xe(r.snap.window)} · started by ${xe(r.createdBy)} · ${fmtDT(r.createdAt)}</div></div>${ddStatusPill(r)}</div>
     ${b ? '' : `<div class="x-sr-msg warn" style="margin-top:8px;">The dispatch booking for this check no longer exists (it may have been cancelled). The checks below still work; to dispatch, ${relink.length ? 'link it to the SO\'s current booking:' : 'sales re-book the slot for this SO and link it here.'}
       ${relink.length ? `<select data-xdd-relinksel="${r.id}" style="margin-left:6px;">${relink.map(x => `<option value="${x.id}">${fmtDate(x.date)}, ${xe(x.window)}</option>`).join('')}</select> <button class="btn btn-ghost btn-sm" data-xdd-relink="${r.id}">Link booking</button>` : ''}</div>`}
     <div class="x-dd-steps">${ddNoPay(r) ? ddStepBox('Payment', 'na', 'nothing received — approval route') : ddStepBox('Payment', payS, p.status === 'confirmed' ? 'confirmed by accounts' : p.status === 'submitted' ? 'with accounts' : p.status === 'sent_back' ? 'sent back' : 'sales to submit')}
-      ${ddStepBox('Approval', apS, apS === 'na' ? 'not needed' : apS === 'done' ? 'approved + validated' : apS === 'wait' ? 'with COO / Director' : r.approval && r.approval.decision === 'approved' ? 'accounts to validate' : 'link needed')}
+      ${ddStepBox('Approval', apS, r.writeOff && !ddHasShort(r) ? 'written off by accounts' : apS === 'na' ? 'not needed' : apS === 'done' ? 'approved + validated' : apS === 'wait' ? 'with COO / Director' : r.approval && r.approval.decision === 'approved' ? 'accounts to validate' : 'link needed')}
       ${ddStepBox('ERP numbers', ddSupplyDone(r) ? 'done' : 'todo', ddSupplyDone(r) ? 'sheet + PO(s) in' : 'supply to enter')}
       ${ddStepBox('Invoice + e-way', ddAccDone(r) ? 'done' : (ddPayCleared(r) && ddSupplyDone(r)) ? 'todo' : 'lock', ddAccDone(r) ? 'entered' : (ddPayCleared(r) && ddSupplyDone(r)) ? 'accounts to enter' : 'locked')}
       ${ddStepBox('Dispatch', ddDispatched(r) ? 'done' : ddComplete(r) ? 'todo' : 'lock', ddDispatched(r) ? 'left the warehouse' : ddComplete(r) ? 'supply can dispatch' : 'blocked')}</div>
@@ -14042,7 +14062,7 @@ function renderDispatchDay(){
   const rows = sets[f] || sets.open;
   const unchecked = isSupplyRole() ? SLOT_BOOKINGS.filter(b => b.type === 'dispatch' && b.status === 'confirmed' && !ddFor(b.id)) : [];
   return `${ddApprovalCard()}
-    <div class="preview-banner dashed">${icon('check')} <div><strong>Every dispatch clears four checks before it leaves.</strong> Either the balance is paid (accounts confirm receipt), or a COO / Director approves dispatching with it unpaid — e.g. the customer pays on delivery (accounts validate the approval). Either way supply enter the ERP dispatch sheet and PO numbers, accounts then raise the invoice and e-way bill, and supply can mark it dispatched.</div></div>
+    <div class="preview-banner dashed">${icon('check')} <div><strong>Every dispatch clears four checks before it leaves.</strong> Either the balance is paid (accounts confirm receipt), or a COO / Director approves dispatching with it unpaid — e.g. the customer pays on delivery (accounts validate the approval), or accounts write off a small shortfall (up to ${ddWoPct()}% of the SO value; the invoice stays at the full value). Either way supply enter the ERP dispatch sheet and PO numbers, accounts then raise the invoice and e-way bill, and supply can mark it dispatched.</div></div>
     ${state.role === 'approver' ? '' : ddStartForm()}
     ${unchecked.length ? `<div class="x-sr-msg warn" style="margin-top:12px;">${unchecked.length} approved dispatch(es) have no Dispatch Day check yet: ${unchecked.slice(0, 6).map(b => `${b.so} (${fmtDate(b.date)})`).join(', ')}${unchecked.length > 6 ? '…' : ''}. Sales start it.</div>` : ''}
     <div class="toolbar" style="margin-top:14px;"><div class="filter-row">${[['action','Needs my action'],['open','All open'],['done','Dispatched / closed']].map(([k, l]) => `<button class="filter-chip" data-xdd-filter="${k}" aria-pressed="${f === k}">${l} (${sets[k].length})</button>`).join('')}</div></div>
@@ -14146,6 +14166,17 @@ extraWiring.push(() => {
     ddLog(r, `Approval link created for ${fmtRupees(r.approval.amount)} unpaid`); ddErr(id, 'Link created — copy it and send it to the COO / a Director.', true); ddCommit(); }));
   by('[data-xdd-copylink]').forEach(btn => btn.addEventListener('click', () => { const r = R(btn.dataset.xddCopylink); if (r && r.approval) copyText(ddApprLink(r), btn); }));
   by('[data-xdd-copymsg]').forEach(btn => btn.addEventListener('click', () => { const r = R(btn.dataset.xddCopymsg); if (r && r.approval) copyText(ddApprMsg(r), btn); }));
+  by('[data-xdd-wonote]').forEach(el => el.addEventListener('input', e => { ddForm(el.dataset.xddWonote).woNote = e.target.value; }));
+  by('[data-xdd-wo]').forEach(btn => btn.addEventListener('click', () => { const id = btn.dataset.xddWo, r = R(id), f = ddForm(id); if (!r || !ddCan('accounts') || ddDispatched(r)) return;
+    if (!ddWoCan(r)) return fail(id, 'This shortfall is above the accounts write-off limit, so it needs a COO / Director approval.');
+    const why = String(f.woNote || '').trim(); if (words(why) < 3) return fail(id, 'Give the reason for the write-off in 3+ words.');
+    const add = ddShort(r), prev = r.writeOff, W = ddWoCap(r), at = nowIso();
+    if (r.approval && !r.approval.decision){ (r.approvalHistory = r.approvalHistory || []).push(Object.assign({}, r.approval, { decision:'withdrawn', at, by:actingUserName(), comments:'Written off by accounts instead' })); r.approval = null; }
+    r.writeOff = { amount:+((prev ? +prev.amount || 0 : 0) + add).toFixed(2), reason:why, by:actingUserName(), at, pct:W.pct, cap:W.cap, earlier:prev ? (prev.earlier || []).concat([{ amount:prev.amount, reason:prev.reason, by:prev.by, at:prev.at }]) : [] };
+    ddLog(r, `Accounts wrote off ${fmtRupees(add)} unpaid (limit ${W.pct}% of the SO value): ${why}`); f.woNote = ''; ddErr(id, null); ddCommit(); }));
+  by('[data-xdd-woundo]').forEach(btn => btn.addEventListener('click', () => { const id = btn.dataset.xddWoundo, r = R(id); if (!r || !r.writeOff || !ddCan('accounts') || ddAccDone(r) || ddDispatched(r)) return;
+    (r.writeOffHistory = r.writeOffHistory || []).push(Object.assign({}, r.writeOff, { undoneBy:actingUserName(), undoneAt:nowIso() }));
+    ddLog(r, `Accounts undid the write-off of ${fmtRupees(r.writeOff.amount)}`); r.writeOff = null; ddCommit(); }));
   by('[data-xdd-withdraw]').forEach(btn => btn.addEventListener('click', () => { const r = R(btn.dataset.xddWithdraw); if (!r || !r.approval || !ddCan('sales')) return; (r.approvalHistory = r.approvalHistory || []).push(Object.assign({}, r.approval, { decision:'withdrawn', at:nowIso(), by:actingUserName() })); r.approval = null; ddLog(r, 'Approval link withdrawn'); ddCommit(); }));
   by('[data-xdd-valnote]').forEach(el => el.addEventListener('input', e => { ddForm(el.dataset.xddValnote).valNote = e.target.value; }));
   by('[data-xdd-validate]').forEach(btn => btn.addEventListener('click', () => { const id = btn.dataset.xddValidate, r = R(id); if (!r || !ddCan('accounts') || !ddApprOk(r)) return;
@@ -18497,7 +18528,7 @@ const RK_DIST = [{ id:'d20', label:'Up to 20 km', maxKm:20 }, { id:'d30', label:
 const RK_PCS = [{ max:8, maxLenFt:10, label:'Up to 8 pcs' }, { max:15, label:'9–15 pcs' }, { max:30, label:'16–30 pcs' }];
 const soapDefaults = () => ({
   bands:{ sales:null, approver:null, commApprover:null },   // % — blank until admin sets them (commission: SO approver up to this % of the base, above → COO / Director)
-  advancePct:70, linkHours:48, roadFactor:1.3, requiredFrom:'',
+  advancePct:70, linkHours:48, roadFactor:1.3, requiredFrom:'', ddWriteOffPct:9,
   freightCodes:['SER-FREIGHT-CHRG'], freightWords:['freight', 'transport', 'handling charge', 'cartage', 'delivery charge'],
   pieceUoms:['PCS', 'NOS'], pieceExclude:['FP-', 'FL-', 'SS-', 'SER-'],
   cities:{
@@ -18794,7 +18825,8 @@ function soapSettingsHtml(){
     <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;align-items:center;"><span>SO approver up to ${inp('bands.commApprover', S.bands.commApprover, 70, 'number')} %</span><span class="cell-sub">Above that, or while blank: COO / Director</span></div></div>
   <div class="card" style="padding:12px 14px;margin-bottom:10px;"><b>Advance and requests</b>
     <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;align-items:center;"><span>Minimum advance ${inp('advancePct', S.advancePct, 70, 'number')} % of the basic value (freight included)</span><span>Approval link lasts ${inp('linkHours', S.linkHours, 60, 'number')} hours</span>
-      <span>Requests required from ${inp('requiredFrom', S.requiredFrom, 150, 'date')}</span></div></div>
+      <span>Requests required from ${inp('requiredFrom', S.requiredFrom, 150, 'date')}</span></div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;align-items:center;"><span>Dispatch Day: accounts may write off up to ${inp('ddWriteOffPct', S.ddWriteOffPct, 60, 'number')} % of the SO value (incl. GST, across all its dispatches)</span><span class="cell-sub">Above that: COO / Director. 0 turns it off.</span></div></div>
   <div class="card" style="padding:12px 14px;margin-bottom:10px;"><b>Freight line and piece counting</b>
     <div class="field"><label>Freight article codes (comma separated)</label>${inp('freightCodes', S.freightCodes.join(', '), 420)}</div>
     <div class="field"><label>Words in a line's name that also mark it as freight</label>${inp('freightWords', S.freightWords.join(', '), 420)}</div>
@@ -18939,6 +18971,7 @@ extraWiring.push(() => {
       if (k === 'bands.sales' || k === 'bands.approver'){ S.bands[k.split('.')[1]] = n; what = `${k === 'bands.sales' ? 'Sales' : 'Approver'} discount limit → ${v || 'blank'}%`; }
       else if (k === 'bands.commApprover'){ S.bands.commApprover = n; what = `Approver commission limit → ${v || 'blank'}%`; }
       else if (['advancePct', 'linkHours', 'roadFactor'].includes(k)){ S[k] = n; what = `${k} → ${v}`; }
+      else if (k === 'ddWriteOffPct'){ if (n == null || !(n >= 0 && n <= 100)){ el.style.borderColor = 'var(--critical)'; el.value = S.ddWriteOffPct; return; } S.ddWriteOffPct = n; what = `Dispatch Day accounts write-off limit → ${v}%`; }
       else if (k === 'requiredFrom'){ S.requiredFrom = v; what = `Requests required from → ${v}`; }
       else if (['freightCodes', 'freightWords', 'pieceUoms', 'pieceExclude'].includes(k)){ S[k] = list(v); what = `${k} → ${v}`; }
       else if (k === 'store'){ const c = mapCoords(v) || ((m => m ? [+m[1], +m[2]] : null)(v.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/)));
