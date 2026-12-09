@@ -15088,6 +15088,7 @@ window.addEventListener('hashchange', () => { if (xReadTagRoute() && state.curre
 // scan page (tag.html) lets the party's people record the receipt with the party's PIN, their name, where, and the phone's
 // location (api/public/tag-receive). Admin keeps the party list here (stored with the locations, ob_fab_locations.parties);
 // PINs are made by the server (api/admin/party-pin), shown once, and never reach other pages.
+const XDL_VENDORS = DISPATCH_VENDORS.filter(v => v !== 'Other');
 const xPties = () => { const L = fabLocs(); if (!Array.isArray(L.parties)) L.parties = []; return L.parties; };
 async function xPinCall(body){
   const P = state.xPin = state.xPin || {}; P.busy = true; renderAll();
@@ -15105,24 +15106,31 @@ function xPartiesCard(){
   const rows = xPties().map(p => { const pin = (P.info || {})[p.id], on = p.active !== false;
     return `<tr><td><input data-xfl="parties|${xe(p.id)}|name" value="${xe(p.name || '')}" placeholder="e.g. NB Enterprises"></td>
       <td>${recv.map(l => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;margin:2px 0;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-loc="${xe(p.id)}|${xe(l.id)}" ${(p.locs || []).includes(l.id) ? 'checked' : ''}> ${xe(l.name)}</label>`).join('') || '<span class="cell-sub">Add receiver locations first.</span>'}</td>
-      <td><label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-on="${xe(p.id)}" ${on ? 'checked' : ''}> ${on ? 'Can receive' : 'Switched off'}</label></td>
+      <td>${XDL_VENDORS.map(v => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;margin:2px 0;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-dv="${xe(p.id)}|${xe(v)}" ${(p.dvend || []).includes(v) ? 'checked' : ''}> ${xe(v)}</label>`).join('')}
+        <input data-xfl="parties|${xe(p.id)}|dother" value="${xe(p.dother || '')}" placeholder="Other transporter names, comma-separated" style="margin-top:4px;font-size:12.5px;"></td>
+      <td><label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" style="width:auto;margin:0;" data-xpty-on="${xe(p.id)}" ${on ? 'checked' : ''}> ${on ? 'Can scan' : 'Switched off'}</label></td>
       <td>${pin ? `<div class="cell-sub">PIN made ${fmtDT(pin.setAt)} by ${xe(pin.setBy || '')}</div>` : '<div class="cell-sub" style="color:var(--critical);">No PIN yet</div>'}
         <button class="btn btn-ghost btn-sm" data-xpty-pin="${xe(p.id)}" ${P.busy || !P.loaded ? 'disabled' : ''} style="margin-top:4px;">${pin ? 'Make a new PIN' : 'Make PIN'}</button>
         ${P.shown && P.shown.id === p.id ? `<div style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--good-soft, #eef4f1);"><div class="cell-sub">New PIN for ${xe(p.name || 'this party')}, shown only now:</div><div class="mono" style="font-size:20px;font-weight:700;letter-spacing:.12em;">${P.shown.pin}</div><div class="cell-sub">Give it to them by phone or WhatsApp. The old PIN stops working.</div></div>` : ''}</td>
       <td><button class="btn-text" data-xpty-del="${xe(p.id)}">${state.xPtyDelArm === p.id ? 'Click again to remove' : 'Remove'}</button></td></tr>`; }).join('');
-  return `<div class="card action-card" style="margin-bottom:14px;"><div class="ac-title">Outside parties who receive by scanning</div>
-    <div class="ac-sub">Vendors such as NB can record that furnishings arrived by scanning the tag's QR code with their phone, without an Order Bridge account. They enter the party's PIN and their own name, pick where it arrived, and the phone's location is saved. It only works for tags on a challan sent to one of the party's locations, and only adds a receipt.</div>
+  return `<div class="card action-card" style="margin-bottom:14px;"><div class="ac-title">Outside parties who scan tags</div>
+    <div class="ac-sub">Outside people can scan a tag's QR code with their phone, without an Order Bridge account. They enter the party's PIN and their own name, and the phone's location is saved.<br>
+    <b>Receives furnishings at:</b> vendors such as NB record that furnishings arrived. It only works for tags on a challan sent to one of the party's locations, and only adds a receipt.<br>
+    <b>Delivers for:</b> delivery staff scan each piece's warehouse tag at the client's site. It only works for pieces on a dispatch approved or dispatched with that transporter, for today or earlier. Supply still marks the booking Delivered.</div>
     ${P.err ? `<div class="scan-error" style="margin-top:8px;">${xe(P.err)}</div>` : ''}
-    <div class="card table-wrap" style="margin-top:10px;"><table class="grid-table"><thead><tr><th>Party</th><th>Receiver locations it covers</th><th>On / off</th><th>PIN</th><th></th></tr></thead><tbody>
-    ${rows || '<tr><td colspan="5"><div class="empty-note">No outside parties yet.</div></td></tr>'}</tbody></table></div>
+    <div class="card table-wrap" style="margin-top:10px;"><table class="grid-table"><thead><tr><th>Party</th><th>Receives furnishings at</th><th>Delivers for (transporter)</th><th>On / off</th><th>PIN</th><th></th></tr></thead><tbody>
+    ${rows || '<tr><td colspan="6"><div class="empty-note">No outside parties yet.</div></td></tr>'}</tbody></table></div>
     <button class="btn-text" id="xPtyAdd" style="margin-top:8px;">+ Add outside party</button></div>`;
 }
 { const _rflPty = renderFabricLocations; renderFabricLocations = function(){ return _rflPty.apply(this, arguments) + (state.role === 'admin' ? xPartiesCard() : ''); }; }
+{ const _rssPty = renderSlotSettings; renderSlotSettings = function(){ return _rssPty.apply(this, arguments) + (state.role === 'admin' ? '<div style="margin-top:14px;"></div>' + xPartiesCard() : ''); }; }
 extraWiring.push(() => {
   const add = document.getElementById('xPtyAdd');
   if (add) add.addEventListener('click', () => { xPties().push({ id:'p' + Date.now().toString(36), name:'', locs:[], active:true, addedBy:actingUserName(), addedAt:nowIso() }); saveFabLocs(); renderAll(); });
   document.querySelectorAll('[data-xpty-loc]').forEach(c => c.addEventListener('change', () => { const [pid, lid] = c.dataset.xptyLoc.split('|'); const p = xPties().find(x => x.id === pid); if (!p) return;
     p.locs = (p.locs || []).filter(x => x !== lid).concat(c.checked ? [lid] : []); saveFabLocs(); renderAll(); }));
+  document.querySelectorAll('[data-xpty-dv]').forEach(c => c.addEventListener('change', () => { const [pid, v] = c.dataset.xptyDv.split('|'); const p = xPties().find(x => x.id === pid); if (!p) return;
+    p.dvend = (p.dvend || []).filter(x => x !== v).concat(c.checked ? [v] : []); saveFabLocs(); renderAll(); }));
   document.querySelectorAll('[data-xpty-on]').forEach(c => c.addEventListener('change', () => { const p = xPties().find(x => x.id === c.dataset.xptyOn); if (!p) return; p.active = c.checked; saveFabLocs(); renderAll(); }));
   document.querySelectorAll('[data-xpty-pin]').forEach(b => b.addEventListener('click', () => { state.xPin.shown = null; xPinCall({ id:b.dataset.xptyPin, action:'new' }); }));
   document.querySelectorAll('[data-xpty-del]').forEach(b => b.addEventListener('click', () => { const id = b.dataset.xptyDel;
@@ -15132,7 +15140,7 @@ extraWiring.push(() => {
 // Furnishings log: receipts recorded by scanning show who, for which party, and where the phone was
 function xScanRcptHtml(e){
   const r = (e.receipts || []).slice(-1)[0]; if (!r || r.via !== 'scan') return '';
-  const where = r.gps && r.gps.lat != null ? `<a href="https://www.google.com/maps?q=${r.gps.lat},${r.gps.lng}" target="_blank" rel="noopener">phone location</a>${r.gps.acc ? ' (±' + r.gps.acc + ' m)' : ''}`
+  const where = r.gps && r.gps.lat != null && (r.gps.lat || r.gps.lng) ? `<a href="https://www.google.com/maps?q=${r.gps.lat},${r.gps.lng}" target="_blank" rel="noopener">phone location</a>${r.gps.acc ? ' (±' + r.gps.acc + ' m)' : ''}`
     : `<span style="color:var(--warn);">phone location ${xe(r.gpsWhy || 'not shared')}</span>`;
   return `<div class="cell-sub" style="white-space:normal;max-width:260px;">Received by scan: ${xe(r.receivedBy || '')} at ${xe(r.location || '')} · ${where}${r.offTarget ? ` · <span style="color:var(--critical);">the challan was for ${xe(r.offTarget)}</span>` : ''}</div>`;
 }
@@ -15142,6 +15150,56 @@ function xScanRcptHtml(e){
   t.content.querySelectorAll('tr[data-fab-log-toggle]').forEach(tr => { const e = FABRIC_ENTRIES.find(x => x.id === tr.dataset.fabLogToggle); const h = e && xScanRcptHtml(e); if (!h) return;
     const table = tr.closest('table'), ths = table ? [...table.querySelectorAll('thead th')] : [], i = ths.findIndex(th => th.textContent.trim() === 'Movement');
     const cell = tr.cells[i >= 0 ? i : tr.cells.length - 1]; if (cell) cell.insertAdjacentHTML('beforeend', h); });
+  return t.innerHTML; }; }
+
+// ---------------------------------------------------------------- Delivery scans at the client's site (JK, 9 Dec; step 3)
+// Delivery staff of an outside party (Outside parties card: "Delivers for") scan each piece's warehouse tag at the site;
+// api/public/tag-deliver adds t.deliveries[] { at, by, party, bookingId, slotDate, gps, site, dist, far, atWarehouse }.
+// Evidence only: the booking still goes to Delivered with the POD. Here the scans are shown against the dispatch booking:
+// pieces scanned out of the booking's quantity, pieces not scanned, and scans far from (> 1 km) or without a location.
+const xDlScan = t => (t.deliveries || []).find(d => d && d.via === 'scan') || null;
+const xDlHas = (b, code) => !!b && (b.items || []).some(i => i.sku === code && +i.qty > 0);
+function xDlHome(x){
+  // the server picks the booking by SO (it can't map factory codes to SO codes); move a scan to the SO's other booking when only that one has the SKU
+  const own = SLOT_BOOKINGS.find(b => b.id === x.d.bookingId);
+  if (xDlHas(own, x.code)) return own;
+  const alt = SLOT_BOOKINGS.filter(b => b.type === 'dispatch' && b.so === x.t.so && LM_PRINTABLE.includes(b.status) && xDlHas(b, x.code));
+  return alt.find(b => b.date === x.d.slotDate) || alt[0] || own || null;
+}
+function xDlFor(b){
+  const out = [];
+  WAREHOUSE_TAGS.forEach(t => { if (t.so !== b.so) return; const d = xDlScan(t); if (!d) return; const x = { t, d, code:tagSoCode(t) }; if (xDlHome(x) === b) out.push(x); });
+  return out.sort((p, q) => String(p.d.at).localeCompare(String(q.d.at)));
+}
+const xDlExpected = b => b.type === 'dispatch' && LM_PRINTABLE.includes(b.status) && xPties().some(p => p.active !== false && [].concat(p.dvend || [], String(p.dother || '').split(',')).map(v => String(v).trim().toLowerCase()).includes(String(b.vendor || '').trim().toLowerCase()));
+const xKm = m => m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m';
+function xDlHtml(b){
+  if (b.type !== 'dispatch' || !LM_PRINTABLE.includes(b.status)) return '';
+  const sc = xDlFor(b); if (!sc.length && !xDlExpected(b)) return '';
+  const items = (b.items || []).filter(i => +i.qty > 0);
+  const total = +items.reduce((n, i) => n + (+i.qty || 0), 0).toFixed(2);
+  const got = {}; sc.forEach(x => { got[x.code] = (got[x.code] || 0) + tagPieces(x.t); });
+  const done = +items.reduce((n, i) => n + Math.min(+i.qty || 0, got[i.sku] || 0), 0).toFixed(2);
+  const lines = [`<div class="cell-sub" style="margin-top:4px;${done >= total && total ? 'color:var(--good);' : ''}"><b>Delivery scans:</b> ${done} of ${total} piece${total === 1 ? '' : 's'} scanned at the site${done >= total && total ? ' ✓' : ''}</div>`];
+  const miss = items.map(i => ({ i, n:+((+i.qty || 0) - (got[i.sku] || 0)).toFixed(2) })).filter(m => m.n > 0);
+  if (miss.length && (sc.length || ['delivered','completed'].includes(b.status))) lines.push(`<div class="cell-sub" style="color:var(--warn);">Not scanned: ${miss.map(m => `${xe(m.i.sku)} × ${m.n}`).join(', ')}</div>`);
+  const warn = [];
+  sc.forEach(x => { const id = xe(x.t.tagNo || x.t.id);
+    if (x.d.far) warn.push(`<div class="cell-sub" style="color:var(--critical);">⚠ ${id} was scanned ${xKm(x.d.dist)} from the site's map pin</div>`);
+    if (!x.d.gps) warn.push(`<div class="cell-sub" style="color:var(--warn);">${id} was scanned without the phone's location (${xe(x.d.gpsWhy || 'not shared')})</div>`);
+    if (!xDlHas(b, x.code)) warn.push(`<div class="cell-sub" style="color:var(--warn);">${id} (${xe(x.code)}) is not on this dispatch</div>`);
+    if (x.d.atWarehouse === false) warn.push(`<div class="cell-sub" style="color:var(--warn);">${id} was never received at the brand warehouse in Order Bridge</div>`); });
+  if (sc.length && sc.every(x => !x.d.site)) warn.push(`<div class="cell-sub">The site has no usable map pin, so the distance was not checked.</div>`);
+  const list = sc.map(x => `<div class="cell-sub">${xe(x.t.tagNo || x.t.id)} · ${xe(x.code)}${x.t.seq ? ` (${x.t.seq}/${x.t.seqTotal})` : ''} · ${xe(x.d.by || '')} · ${fmtDT(x.d.at)}${x.d.gps ? ` · <a href="https://www.google.com/maps?q=${x.d.gps.lat},${x.d.gps.lng}" target="_blank" rel="noopener">phone location</a>${x.d.gps.acc ? ' (±' + x.d.gps.acc + ' m)' : ''}` : ''}${x.d.dist != null ? ' · ' + xKm(x.d.dist) + ' from the pin' : ''}</div>`).join('');
+  return lines.join('') + warn.join('') + (sc.length ? `<details style="margin-top:2px;"><summary class="cell-sub" style="cursor:pointer;">Scans (${sc.length})</summary>${list}</details>` : '');
+}
+lmDetailHtml = (o => function(b){ return o(b) + xDlHtml(b); })(lmDetailHtml);
+// Warehouse log: a piece scanned at a client's site says so under its status
+{ const _rwlDl = renderWarehouseLog; renderWarehouseLog = function(){
+  const html = _rwlDl.apply(this, arguments); if (!WAREHOUSE_TAGS.some(xDlScan)) return html;
+  const t = document.createElement('template'); t.innerHTML = html;
+  t.content.querySelectorAll('tr').forEach(tr => { const c = tr.querySelector('td.mono'); if (!c) return; const tg = WAREHOUSE_TAGS.find(x => x.tagNo === c.textContent.trim()); const d = tg && xDlScan(tg); if (!d) return;
+    tr.cells[tr.cells.length - 1].insertAdjacentHTML('beforeend', `<div class="cell-sub" style="white-space:normal;max-width:220px;${d.far ? 'color:var(--critical);' : ''}">Scanned at the client's site ${fmtDT(d.at)} by ${xe(d.by || '')}${d.far ? ' · ' + xKm(d.dist) + ' from the pin' : ''}</div>`); });
   return t.innerHTML; }; }
 
 // ---------------------------------------------------------------- "User guide" link in the menu (22 Oct)
