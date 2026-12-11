@@ -18545,7 +18545,15 @@ window.addEventListener('storage', e => { if (e.key === SOAP_SET){ state.xSoapSe
 // ---------------------------------------------------------------- who
 const soapIsCoo = () => state.role === 'approver' || xAprNamed('soap2');   // + people named in Admin › Users & permissions › Approvals (25 Nov)
 const soapIsApprover = () => xAprNamed('soap1');   // SO approvers now live in Admin › Users & permissions › Approvals (moved from Settings 25 Nov)
-const soapCanSee = role => ['sales', 'accounts', 'approver', 'admin'].includes(role) || soapIsApprover() || xAprNamed('soap2');
+// 11 Dec (JK): people named in Approvals for "No freight on the SO" may decide the freight item when the SO has no freight
+// line at all (state 'missing', stored with measure 1e12 in soapEval). Freight below the reckoner / no rate, and every other
+// item on the request, stay with their usual approver. The COO / Director can still decide it.
+const soapIsFr = () => xAprNamed('soapfr');
+const soapNoFr = a => !!a && a.key === 'freight' && +a.measure >= 1e12;
+const soapFrNames = () => { try { return (xAprRules().people.soapfr || []).map(p => p.name || p.email); } catch(e){ return []; } };
+const soapFrOnly = r => { const P = Object.values(r.appr || {}).filter(a => a.status === 'pending'); return P.length > 0 && P.every(soapNoFr) && soapFrNames().length > 0; };
+const soapNeedTxt = a => soapNoFr(a) && soapFrNames().length ? `${LV_NAME[a.level]} or ${soapFrNames().join(' / ')}` : LV_NAME[a.level];
+const soapCanSee = role => ['sales', 'accounts', 'approver', 'admin'].includes(role) || soapIsApprover() || xAprNamed('soap2') || soapIsFr();
 const soapIsSales = () => ['sales', 'admin'].includes(state.role);
 const soapIsAcc = () => ['accounts', 'admin'].includes(state.role);
 const LV = { approver:1, coo:2 }, LV_NAME = { approver:'SO approver', coo:'COO / Director' };
@@ -18650,7 +18658,7 @@ function soapStatus(r){
   if (r.status === 'sent_back') return ['critical', 'Sent back by accounts'];
   const A = Object.values(r.appr || {});
   if (A.some(a => a.status === 'rejected')) return ['critical', 'Approval rejected — with sales'];
-  if (A.some(a => a.status === 'pending')) return ['warn', `Waiting for ${LV_NAME[r.level] || 'approval'}`];
+  if (A.some(a => a.status === 'pending')) return ['warn', soapFrOnly(r) ? 'Waiting for COO / Director or no-freight approver' : `Waiting for ${LV_NAME[r.level] || 'approval'}`];
   return ['warn', 'With accounts'];
 }
 const soapNeedsMe = r => {
@@ -18658,12 +18666,13 @@ const soapNeedsMe = r => {
   const A = Object.values(r.appr || {}), pend = A.some(a => a.status === 'pending'), rej = A.some(a => a.status === 'rejected');
   if (soapIsCoo() && pend && !xAprSelf('soap', r)) return true;
   if (soapIsApprover() && r.level === 'approver' && pend && !xAprSelf('soap', r)) return true;
+  if (soapIsFr() && A.some(a => a.status === 'pending' && soapNoFr(a)) && !xAprSelf('soap', r)) return true;
   if (state.role === 'accounts' && r.status === 'submitted' && !pend && !rej) return true;
   if (state.role === 'accounts' && r.status === 'submitted' && (r.payments || []).some(p => !p.received)) return true;
   if (state.role === 'sales' && (r.status === 'sent_back' || rej) && (r.byKey === userKey() || xIsMe(r.by))) return true;
   return false;
 };
-const soapCanDecide = (r, a) => a.status === 'pending' && !['withdrawn', 'confirmed'].includes(r.status) && !xAprSelf('soap', r) && (soapIsCoo() || (soapIsApprover() && r.level === 'approver' && a.level === 'approver'));
+const soapCanDecide = (r, a) => a.status === 'pending' && !['withdrawn', 'confirmed'].includes(r.status) && !xAprSelf('soap', r) && (soapIsCoo() || (soapIsApprover() && r.level === 'approver' && a.level === 'approver') || (soapIsFr() && soapNoFr(a)));
 
 // ---------------------------------------------------------------- UI helpers
 const sP = (c, t) => `<span class="pill ${c}"><span class="dot"></span>${t}</span>`;
@@ -18702,7 +18711,7 @@ function soapChecksHtml(r, ev, editable){
   const res = (lv, okTxt, k) => { const a = (r.appr || {})[k];
     if (lv && a && a.status === 'approved') return sP('good', `Approved by ${xe(a.by)}`);
     if (lv && a && a.status === 'rejected') return sP('critical', `Rejected by ${xe(a.by)}`);
-    return lv ? sP(lv === 'coo' ? 'critical' : 'warn', `Needs ${LV_NAME[lv]}`) : sP('good', okTxt || 'Within limits'); };
+    return lv ? sP(lv === 'coo' ? 'critical' : 'warn', `Needs ${k === 'freight' && F.state === 'missing' && soapFrNames().length ? 'COO / Director or no-freight approver' : LV_NAME[lv]}`) : sP('good', okTxt || 'Within limits'); };
   const reason = k => editable ? `<div class="field" style="margin-top:6px;"><label>Reason for the ${k === 'discount' ? 'discount' : k === 'freight' ? 'freight' : 'lower advance'} <span class="req">*</span></label><input data-soap-reason="${k}" value="${xe((r.reasons || {})[k] || '')}" placeholder="At least 3 words"></div>` : ((r.reasons || {})[k] ? `<div class="cell-sub" style="margin-top:4px;">Sales: “${xe(r.reasons[k])}”</div>` : '');
   const fl = F.exp ? F.exp.parts.map(p => `${p.pcs} pcs → ${xe(p.band)} ${fmtRupees(p.amt)}`).join(' + ') : '';
   const fState = { ok:'Freight line covers the reckoner rate', missing:'No freight line on the SO', low:`Freight is ${fmtRupees(F.short)} below the reckoner`, norate:F.band.id === 'out' ? 'Outside city limits — no reckoner rate' : `No reckoner rate (${xe(F.band.why || 'store / band not set up')})` }[F.state];
@@ -18744,7 +18753,7 @@ function soapNewHtml(){
       ${dup ? `<div class="part-po-note" style="margin-top:6px;">There is already a request for this SO (${xe(soapStatus(dup)[1])}). Open it and upload the revised PDF there instead.</div>` : ''}
       <details style="margin-top:6px;"><summary class="cell-sub">Lines</summary>${soapLinesHtml(p)}</details></div>
     ${soapExtraHtml(r, true)}${soapChecksHtml(r, ev, true)}${soapCommHtml(r, ev, true)}
-    <div class="card" style="padding:12px 14px;"><b>${ev.items.length ? `Goes to ${LV_NAME[ev.level]} for: ${ev.items.map(i => xe(i.label)).join(' · ')}` : 'No approvals needed — goes straight to accounts'}</b>
+    <div class="card" style="padding:12px 14px;"><b>${ev.items.length ? `Goes to ${LV_NAME[ev.level]} for: ${ev.items.map(i => xe(i.label)).join(' · ')}` : 'No approvals needed — goes straight to accounts'}</b>${ev.freight.state === 'missing' && soapFrNames().length ? `<div class="cell-sub">No freight line: ${xe(soapFrNames().join(', '))} can also approve that item.</div>` : ''}
       ${U.msg ? `<div class="${U.msg.ok ? 'cell-sub' : 'scan-error'}" style="margin-top:6px;">${xe(U.msg.text)}</div>` : ''}
       <div style="margin-top:8px;"><button class="btn btn-primary" id="soapSubmit" ${dup ? 'disabled' : ''}>${r.reviseOf ? 'Save revision' : 'Send request'}</button> <button class="btn-text" id="soapDiscard">Discard</button></div></div>`;
 }
@@ -18760,10 +18769,10 @@ function soapDetailHtml(r){
   const viaLink = U.link && U.link.id === r.id;
   const approvals = A.length ? `<div class="card" style="padding:12px 14px;margin-bottom:10px;"><b>Approvals — ${LV_NAME[r.level]}</b>
       ${viaLink && U.link.expired ? `<div class="part-po-note" style="margin-top:6px;">This approval link has expired or was replaced. You can still decide here if the request is waiting for you.</div>` : ''}
-      ${A.map(a => `<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>${xe(a.label)} · needs ${LV_NAME[a.level]}</span>
+      ${A.map(a => `<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>${xe(a.label)} · needs ${xe(soapNeedTxt(a))}</span>
           ${sP(a.status === 'approved' ? 'good' : a.status === 'rejected' ? 'critical' : 'warn', a.status === 'pending' ? 'Waiting' : `${a.status === 'approved' ? 'Approved' : 'Rejected'} by ${xe(a.by)}`)}</div>
         ${a.reason ? `<div class="cell-sub">Sales: “${xe(a.reason)}”</div>` : ''}${a.note ? `<div class="cell-sub">${xe(a.by)}: “${xe(a.note)}”${a.viaLink ? ' (via the link)' : ''} · ${fmtDT(a.at)}</div>` : ''}
-        ${soapCanDecide(r, a) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;"><input data-soap-note="${a.key}" placeholder="Note (needed to reject)" style="min-width:240px;"><button class="btn btn-primary btn-sm" data-soap-ok="${a.key}">Approve</button><button class="btn-text" data-soap-no="${a.key}">Reject</button></div>` : a.status === 'pending' && (soapIsCoo() || soapIsApprover()) && xAprSelf('soap', r) ? '<div class="cell-sub" style="margin-top:4px;">You raised this request, so another approver or the COO / Director decides.</div>' : ''}</div>`).join('')}
+        ${soapCanDecide(r, a) ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;"><input data-soap-note="${a.key}" placeholder="Note (needed to reject)" style="min-width:240px;"><button class="btn btn-primary btn-sm" data-soap-ok="${a.key}">Approve</button><button class="btn-text" data-soap-no="${a.key}">Reject</button></div>` : a.status === 'pending' && (soapIsCoo() || soapIsApprover() || (soapIsFr() && soapNoFr(a))) && xAprSelf('soap', r) ? '<div class="cell-sub" style="margin-top:4px;">You raised this request, so another approver or the COO / Director decides.</div>' : ''}</div>`).join('')}
 </div>` : '';
   const accBox = soapIsAcc() && r.status === 'submitted' ? (() => { const left = (r.payments || []).filter(p => !p.received).length, rv = r.revised ? soapRevOf(r.so) : null, revWait = r.revised === true && !soapRevOk(rv), ready = !pend && !rej && !left && !revWait;
       return `<div class="card" style="padding:12px 14px;margin-bottom:10px;"><b>Accounts</b><div class="cell-sub">${revWait ? (rv ? `Waiting for the COO / Director to approve SO Revision ${xe(rv.id)}.` : 'This is a revised SO but no SO Revision request names it yet.') + ' ' : ''}${pend ? 'Waiting for approvals — you can tick payments meanwhile.' : rej ? 'An approval was rejected — sales must revise.' : left ? `${left} payment(s) still to mark received.` : 'Everything is in. Confirm once the SO is approved in the ERP.'}</div>
@@ -18791,7 +18800,7 @@ function soapLinkCard(r, link){
   if (!link) return `<div class="card action-card x-appr warn" style="margin-bottom:10px;"><div class="ac-title" style="margin:0;">Approval link for SO ${xe(r.so)}</div>
     <div class="ac-sub">${r.link ? 'The last approval link has expired.' : 'There is no approval link for this request yet.'} Make a new one to send to the approver.</div>
     <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" data-soap-newlink="${r.id}">Create a new link</button></div></div>`;
-  return `<div class="card action-card x-appr" style="margin-bottom:10px;"><div class="ac-title" style="margin:0;">Approval link for SO ${xe(r.so)} — send it to the ${xe(LV_NAME[r.level] || 'approver')}</div>
+  return `<div class="card action-card x-appr" style="margin-bottom:10px;"><div class="ac-title" style="margin:0;">Approval link for SO ${xe(r.so)} — send it to the ${xe(soapFrOnly(r) ? `COO / Director or ${soapFrNames().join(' / ')}` : LV_NAME[r.level] || 'approver')}</div>
     <div class="ac-sub">The link only works for someone signed in with an approver login, and expires ${fmtDT(link.expiresAt)}.</div>
     <div class="field" style="margin-top:10px;"><input value="${xe(soapLinkUrl(r))}" readonly></div>
     <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;"><button class="btn btn-primary btn-sm" data-soap-copylink="${r.id}">Copy link</button><a class="btn btn-ghost btn-sm" href="https://wa.me/?text=${encodeURIComponent(soapLinkMsg(r))}" target="_blank" rel="noopener">Share on WhatsApp</a><a class="btn btn-ghost btn-sm" href="${xe(soapLinkUrl(r))}" target="_blank" rel="noopener">Open link</a></div></div>`;
@@ -18834,6 +18843,7 @@ function soapSettingsHtml(){
     <div class="field"><label>Article code prefixes NOT counted as pieces (fabric, stone, services)</label>${inp('pieceExclude', S.pieceExclude.join(', '), 300)}</div></div>
   <div class="card" style="padding:12px 14px;margin-bottom:10px;"><b>SO approvers</b><div class="cell-sub">Who approves is now set in Admin › Users &amp; permissions › Approvals, with SO Revision and Dispatch Day. COO / Director can always approve instead; nobody approves a request they raised.</div>
     <div style="margin-top:6px;">${xAprPeopleHtml('soap1') || '<span class="cell-sub">None yet — these go to the COO / Director.</span>'}</div>
+    <div class="cell-sub" style="margin-top:6px;">No freight line on the SO — also approved by:</div><div>${xAprPeopleHtml('soapfr') || '<span class="cell-sub">Nobody extra — the COO / Director decides.</span>'}</div>
     ${ed ? '<button class="btn btn-ghost btn-sm" style="margin-top:6px;" data-xapr-goto="1">Change in Approvals</button>' : ''}</div>
   <div class="card" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><b>Ready reckoner — local freight and handling</b>
       <span>${Object.keys(S.cities).map(k => `<button class="btn btn-sm ${k === city ? 'btn-primary' : 'btn-ghost'}" data-soap-city="${k}">${xe(S.cities[k].name)} (${k})</button>`).join(' ')}</span></div>
@@ -19002,7 +19012,8 @@ async function soapLoadUsers(){ SOAP_ST().usersLoading = true; try { const r = a
 inboxItems = (base => function(){
   const out = base.apply(this, arguments), nav = r => ({ module:'soapproval', set:() => { const U = SOAP_ST(); U.tab = 'requests'; U.open = r.id; } });
   SOAP.forEach(r => { if (!soapNeedsMe(r)) return; const A = Object.values(r.appr || {}), pend = A.filter(a => a.status === 'pending');
-    const title = (soapIsCoo() || soapIsApprover()) && pend.length ? `Approve SO ${r.so}: ${pend.map(a => a.label).join(' · ')}`
+    const mineP = pend.filter(a => soapCanDecide(r, a));
+    const title = (soapIsCoo() || soapIsApprover() || soapIsFr()) && pend.length ? `Approve SO ${r.so}: ${(mineP.length ? mineP : pend).map(a => a.label).join(' · ')}`
       : state.role === 'accounts' ? `SO ${r.so} — ${A.some(a => a.status === 'pending') ? 'mark the advance payments received' : 'confirm the SO approval'}`
       : `SO ${r.so} needs your changes — ${r.status === 'sent_back' ? 'sent back by accounts' : 'an approval was rejected'}`;
     out.push({ kind:'action', id:'soap-' + r.id + '-' + (r.updatedAt || r.at), area:'SO Approval Request', title, detail:`${r.pdf.customer} · basic ${fmtRupees(r.pdf.totals.net)} · by ${r.by}`, nav:nav(r) }); });
@@ -19531,13 +19542,16 @@ window.__xhist = { HI, hiLoad, hiOpen };
 // One place for who approves what. Each approval keeps its role default (COO / Director); admin can name extra people
 // (any role). Nobody approves a request they raised. SO approvers (the first SO Approval Request level) moved here from
 // SO Approval Request › Settings; the discount and commission limits (%) stay there.
-// Stored in the shared value store ob_approval_rules: { people:{ soap1:[{email,name,role}], soap2, sorev, dd }, grants:{ email:[navId] }, log, migrated }.
+// Stored in the shared value store ob_approval_rules: { people:{ soap1:[{email,name,role}], soap2, soapfr, sorev, dd }, grants:{ email:[navId] }, log, migrated }.
+// soapfr (11 Dec, JK): SOs with no freight line — see soapIsFr / soapNoFr in SO Approvals.
 var XAPR_KEY = 'ob_approval_rules';
 var XAPR_KINDS = [
   { id:'soap1', area:'SO Approval Request', level:'SO approver', nav:'soapproval',
     what:'Discounts within the SO approver band and commissions up to the SO approver limit.', def:'Nobody by default — until someone is named here these go to the COO / Director.' },
   { id:'soap2', area:'SO Approval Request', level:'COO / Director level', nav:'soapproval',
-    what:'Discounts and commissions above the SO approver limits (or while the limits are blank).', def:'Everyone with a COO / Director login.' },
+    what:'Discounts and commissions above the SO approver limits (or while the limits are blank), freight short of the reckoner or missing, and advance below the minimum.', def:'Everyone with a COO / Director login.' },
+  { id:'soapfr', area:'SO Approval Request', level:'No freight on the SO', nav:'soapproval',
+    what:'The freight item when the SO has no freight line at all. Freight below the reckoner, and anything else on the same request (discount, advance, commission), stays with its usual approver.', def:'Everyone with a COO / Director login.' },
   { id:'sorev', area:'SO Revision', level:'Approval before supply and accounts', nav:'sorevision',
     what:'Every SO revision request, before supply and accounts check it.', def:'Everyone with a COO / Director login.' },
   { id:'dd', area:'Dispatch Day', level:'Dispatch without full payment', nav:'slots',
