@@ -17198,7 +17198,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     const plFlagTxt = L => [L.c === 'C0' ? 'no job card' : '', (L.c === 'C3' || L.c === 'C4') ? 'RM not confirmed' : '', (L.c === 'C2' || L.c === 'C3') && L.next <= 4 ? 'fabric pending' : ''].filter(Boolean).join(', ');
     const plSlackTxt = L => L.slack == null ? '' : L.slack < 0 ? (-L.slack) + ' d late' : L.slack === 0 ? 'start today' : L.slack + ' d';
     // what the list on screen is right now: { title, rows }
-    let PL_EXPORT = null;
+    let PL_EXPORT = null, PL_HFIX = [];
     function plExportBar(n){
       return `<div class="pl-xbar"><span class="cell-sub">${n} line${n === 1 ? '' : 's'}${plFDesc() ? ' · filtered: ' + xe(plFDesc()) : ''}</span>
         <button type="button" class="btn btn-sm" id="plShare" ${n ? '' : 'disabled'}>Share image</button>
@@ -17215,7 +17215,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     // draw the list as a picture: header, then one row per line (at most 60; the CSV has them all)
     function plImage(){
       const X0 = PL_EXPORT, MAX = 60, rows = X0.rows.slice(0, MAX), sc = 2, W = 1180, RH = 46, HEAD = 118;
-      const cols = [['Start by', 92], ['Stage', 170], ['Article', 270], ['Pc', 40], ['SO / PO', 190], ['Client', 190], ['Ready', 60], ['Slack', 90]];
+      const cols = [[X0.nofilt ? 'Factory date' : 'Start by', X0.nofilt ? 116 : 92], ['Stage', X0.nofilt ? 146 : 170], ['Article', 270], ['Pc', 40], ['SO / PO', 190], ['Client', 190], ['Ready', 60], ['Slack', 90]];
       const H = HEAD + 30 + rows.length * RH + (X0.rows.length > MAX ? 40 : 0) + 34;
       const cv = document.createElement('canvas'); cv.width = W * sc; cv.height = H * sc;
       const g = cv.getContext('2d'); g.scale(sc, sc);
@@ -17226,7 +17226,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       g.fillStyle = '#1d1b19'; g.font = F('700', 22); g.fillText(fit('Order Planning · ' + X0.title, W - 40), 20, 40);
       g.font = F('400', 14); g.fillStyle = '#5b5750';
       g.fillText(fit(X0.sub, W - 40), 20, 64);
-      g.fillText(fit((plFDesc() ? 'Filtered: ' + plFDesc() + ' · ' : '') + X0.rows.length + ' line' + (X0.rows.length === 1 ? '' : 's') + ' · made ' + fmtDT(nowIso()) + ' by ' + actingUserName(), W - 40), 20, 86);
+      g.fillText(fit((!X0.nofilt && plFDesc() ? 'Filtered: ' + plFDesc() + ' · ' : '') + X0.rows.length + ' line' + (X0.rows.length === 1 ? '' : 's') + ' · made ' + fmtDT(nowIso()) + ' by ' + actingUserName(), W - 40), 20, 86);
       let y = HEAD, x = 20;
       g.fillStyle = '#f3f0ea'; g.fillRect(12, y - 4, W - 24, 30);
       g.fillStyle = '#5b5750'; g.font = F('600', 12);
@@ -17238,7 +17238,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         x = 20; const top = y + 19, sub = y + 37;
         const cell = (main, small, w, col) => { g.font = F('600', 14); g.fillStyle = col || '#1d1b19'; g.fillText(fit(main, w - 10), x, top);
           if (small){ g.font = F('400', 12); g.fillStyle = '#6f6a62'; g.fillText(fit(small, w - 10), x, sub); } x += w; };
-        cell(L.nextBy ? fmtDate(L.nextBy).replace(/ \d{4}$/, '') : '—', '', cols[0][1]);
+        { const d = X0.nofilt ? L.F : L.nextBy; cell(d ? fmtDate(d).replace(/ \d{4}$/, '') : 'No date', X0.nofilt && L.basis === 'client' ? 'client date' : '', cols[0][1]); }
         cell(L.next >= 0 && L.next < 7 ? PL_STAGES[L.next].label : '—', L.next >= 0 && L.next < 7 ? PL_SECTION[L.next] : '', cols[1][1]);
         cell(L.o.article || L.o.sku, (L.o.sku || '') + (plFlagTxt(L) ? ' · ' + plFlagTxt(L) : ''), cols[2][1]);
         cell(String(L.qty), '', cols[3][1]);
@@ -17348,14 +17348,15 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       ];
       const bar = (v, d) => { const p = d ? Math.round(v / d * 100) : 0, col = p >= 80 ? 'var(--good)' : p >= 50 ? 'var(--warn)' : 'var(--critical)';
         return `<div class="pl-bar"><i style="width:${p}%;background:${col}"></i></div><span class="num pl-pct">${p}%</span>`; };
-      const fix = [
-        ['Factory', 'Propose a factory date', open.filter(L => L.basis !== 'factory').length],
-        ['Factory', 'Open and link a job card', open.filter(L => !L.jc).length],
-        ['Factory', 'Re-scan job cards not scanned for 7+ days', week.filter(L => L.scanAge == null || L.scanAge > 7).length],
-        ['Factory', 'Tick RM where it is in (C3, C4)', open.filter(L => L.c === 'C3' || L.c === 'C4').length],
-        ['Supply', 'Send fabric to the factory (C2, C3)', open.filter(L => L.c === 'C2' || L.c === 'C3').length],
-        ['Sales', 'Answer factory date proposals / set client dates', open.filter(L => !L.client).length],
-      ];
+      // JK 11 Dec: each fix row can be sent on as the actual lines (CSV or picture), not just a count
+      const fix = PL_HFIX = [
+        ['Factory', 'Propose a factory date', open.filter(L => L.basis !== 'factory')],
+        ['Factory', 'Open and link a job card', open.filter(L => !L.jc)],
+        ['Factory', 'Re-scan job cards not scanned for 7+ days', week.filter(L => L.scanAge == null || L.scanAge > 7)],
+        ['Factory', 'Tick RM where it is in (C3, C4)', open.filter(L => L.c === 'C3' || L.c === 'C4')],
+        ['Supply', 'Send fabric to the factory (C2, C3)', open.filter(L => L.c === 'C2' || L.c === 'C3')],
+        ['Sales', 'Answer factory date proposals / set client dates', open.filter(L => !L.client)],
+      ].map(([t, w, rows]) => [t, w, rows.length, rows.slice().sort((a, b) => (a.F || '9999').localeCompare(b.F || '9999') || String(a.o.so).localeCompare(String(b.o.so)))]);
       return `
       <div class="card" style="padding:16px 20px;">
         <div class="ac-title" style="font-size:16px;">How much of the plan can be trusted</div>
@@ -17363,9 +17364,11 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         <div style="margin-top:12px;">${items.map(i => `<div class="pl-hrow"><div><div class="cell-primary">${i.t}</div><div class="cell-sub">${i.who} · ${i.v} of ${i.d}</div></div>${bar(i.v, i.d)}</div>`).join('')}</div>
       </div>
       <div class="card table-wrap" style="margin-top:12px;">
-        <table class="grid-table"><thead><tr><th>Team</th><th>What to fill in</th><th class="num">Lines</th></tr></thead>
-        <tbody>${fix.map(f => `<tr><td>${f[0]}</td><td>${f[1]}</td><td class="num">${f[2]}</td></tr>`).join('')}</tbody></table>
-      </div>`;
+        <table class="grid-table"><thead><tr><th>Team</th><th>What to fill in</th><th class="num">Lines</th><th>Send the lines</th></tr></thead>
+        <tbody>${fix.map((f, i) => `<tr><td>${f[0]}</td><td>${f[1]}</td><td class="num">${f[2]}</td>
+          <td style="white-space:nowrap;">${f[2] ? `<button type="button" class="btn btn-sm" data-pl-hs="${i}">Share image</button> <button type="button" class="btn btn-sm" data-pl-hx="${i}">CSV</button>` : '<span class="cell-sub">Nothing to send</span>'}</td></tr>`).join('')}</tbody></table>
+      </div>
+      ${state.plXMsg ? `<div class="cell-sub" style="margin-top:8px;">${xe(state.plXMsg)}</div>` : ''}`;
     }
 
     // ---------------------------------------------------------------- Step 2 (JK, 8 Dec 2026): Month forecast, Achieved, values
@@ -17721,6 +17724,9 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const fc = c.querySelector('#plFc'); if (fc) fc.addEventListener('change', () => { plF().c = fc.value; state.plXMsg = ''; rer(); });
       const fx = c.querySelector('#plFx'); if (fx) fx.addEventListener('click', () => { state.plF = null; state.plXMsg = ''; rer(); });
       const xc = c.querySelector('#plCsv'); if (xc) xc.addEventListener('click', plCsv);
+      const hx = (i, go) => { const f = PL_HFIX[+i]; if (!f) return; PL_EXPORT = { title:'Data health · ' + f[1], sub:'For ' + f[0] + ' · ' + f[2] + ' open MFPL factory line' + (f[2] === 1 ? '' : 's') + ', earliest factory date first', rows:f[3], nofilt:true }; go(); };
+      c.querySelectorAll('[data-pl-hx]').forEach(b => b.addEventListener('click', () => hx(b.dataset.plHx, plCsv)));
+      c.querySelectorAll('[data-pl-hs]').forEach(b => b.addEventListener('click', () => hx(b.dataset.plHs, () => plShare().catch(e => { console.error('planning share', e); state.plXMsg = 'Could not make the image: ' + e.message; rer(); }))));
       const xs = c.querySelector('#plShare'); if (xs) xs.addEventListener('click', () => { plShare().catch(e => { console.error('planning share', e); state.plXMsg = 'Could not make the image: ' + e.message; rer(); }); });
       const gs = c.querySelector('#plGroup'); if (gs) gs.addEventListener('change', () => { state.plGroup = gs.value; rer(); });
       const q = c.querySelector('#plQ');
