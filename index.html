@@ -17174,22 +17174,115 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
           <td class="cell-sub">${L.jc ? (L.reached < 0 ? 'Not started' : xe(PL_STAGES[L.reached].label) + ' reached') + (L.scanAge != null && L.scanAge > 7 ? `<br><span style="color:var(--warn)">scanned ${L.scanAge} d ago</span>` : '') : 'No job card'}</td>
           <td>${plSlack(L)}</td></tr>`).join('')}</tbody></table></div>`;
     }
+    // ---- Filters, CSV and image share for Today and Week list (JK, 11 Dec 2026): production managers send each supervisor
+    // the lines they must act on. Filters are kept across both tabs. The image is drawn on a canvas (no outside library) and
+    // shared through the phone's share sheet (WhatsApp etc.) where the browser allows sharing files; otherwise it downloads.
+    const plF = () => (state.plF = state.plF || { q:'', st:'', c:'' });
+    const plCust = L => (DPI_BY_SO[L.o.so] || {}).customer || L.o.customer || '';
+    function plFilt(rows){
+      const f = plF(), q = f.q.trim().toLowerCase();
+      return rows.filter(L => (!q || (L.o.po + ' ' + L.o.so + ' ' + plCust(L)).toLowerCase().includes(q))
+        && (!f.st || (f.st === 'carp' ? (L.next === 0 || L.next === 1) : String(L.next) === f.st))
+        && (!f.c || L.c === f.c));
+    }
+    function plFiltBar(){
+      const f = plF(), on = !!(f.q.trim() || f.st || f.c);
+      return `<div class="card pl-fbar"><input id="plFq" class="input" type="search" placeholder="PO number or client name" value="${xe(f.q)}" aria-label="Search PO number or client name">
+        <select id="plFst" class="input" aria-label="Stage to start"><option value="">All stages</option><option value="carp" ${f.st === 'carp' ? 'selected' : ''}>Carpentry (Pre + Post Frame)</option>${PL_STAGES.map((s, k) => `<option value="${k}" ${f.st === String(k) ? 'selected' : ''}>${xe(s.label)} · ${PL_SECTION[k]}</option>`).join('')}</select>
+        <select id="plFc" class="input" aria-label="Ready category"><option value="">All ready categories</option>${['C1', 'C2', 'C4', 'C3', 'C0'].map(c => `<option ${f.c === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        ${on ? '<button type="button" class="btn btn-sm" id="plFx">Clear filters</button>' : ''}</div>`;
+    }
+    const plFDesc = () => { const f = plF(), t = [];
+      if (f.q.trim()) t.push('"' + f.q.trim() + '"'); if (f.st) t.push(f.st === 'carp' ? 'Carpentry' : PL_STAGES[+f.st].label); if (f.c) t.push(f.c); return t.join(' · '); };
+    const plNow = L => L.jc ? (L.reached < 0 ? 'Not started' : PL_STAGES[L.reached].label + ' reached') : 'No job card';
+    const plFlagTxt = L => [L.c === 'C0' ? 'no job card' : '', (L.c === 'C3' || L.c === 'C4') ? 'RM not confirmed' : '', (L.c === 'C2' || L.c === 'C3') && L.next <= 4 ? 'fabric pending' : ''].filter(Boolean).join(', ');
+    const plSlackTxt = L => L.slack == null ? '' : L.slack < 0 ? (-L.slack) + ' d late' : L.slack === 0 ? 'start today' : L.slack + ' d';
+    // what the list on screen is right now: { title, rows }
+    let PL_EXPORT = null;
+    function plExportBar(n){
+      return `<div class="pl-xbar"><span class="cell-sub">${n} line${n === 1 ? '' : 's'}${plFDesc() ? ' · filtered: ' + xe(plFDesc()) : ''}</span>
+        <button type="button" class="btn btn-sm" id="plShare" ${n ? '' : 'disabled'}>Share image</button>
+        <button type="button" class="btn btn-sm" id="plCsv" ${n ? '' : 'disabled'}>Download CSV</button></div>`;
+    }
+    const plFileName = ext => ('order-planning-' + (PL_EXPORT.title || 'list').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + todayStr() + '.' + ext);
+    function plCsv(){
+      if (!PL_EXPORT) return;
+      const head = ['Start by', 'Stage to start', 'Section', 'Article', 'SKU code', 'Product group', 'Pieces', 'SO', 'PO', 'Client', 'Ready', 'Now at', 'Slack', 'Factory date', 'Date basis', 'Job card', 'Flags'];
+      const rows = PL_EXPORT.rows.map(L => [L.nextBy || '', L.next >= 0 && L.next < 7 ? PL_STAGES[L.next].label : '', L.next >= 0 && L.next < 7 ? PL_SECTION[L.next] : '', L.o.article || '', L.o.sku || '', L.group.name, L.qty,
+        L.o.so, L.o.po, plCust(L), L.c, plNow(L), plSlackTxt(L), L.F || '', L.basis === 'factory' ? 'factory date' : L.basis === 'client' ? 'client date - ' + DL_BUF : '', L.jc ? L.jc.jobCardNumber || '' : '', plFlagTxt(L)]);
+      downloadCsv(plFileName('csv'), [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
+    }
+    // draw the list as a picture: header, then one row per line (at most 60; the CSV has them all)
+    function plImage(){
+      const X0 = PL_EXPORT, MAX = 60, rows = X0.rows.slice(0, MAX), sc = 2, W = 1180, RH = 46, HEAD = 118;
+      const cols = [['Start by', 92], ['Stage', 170], ['Article', 270], ['Pc', 40], ['SO / PO', 190], ['Client', 190], ['Ready', 60], ['Slack', 90]];
+      const H = HEAD + 30 + rows.length * RH + (X0.rows.length > MAX ? 40 : 0) + 34;
+      const cv = document.createElement('canvas'); cv.width = W * sc; cv.height = H * sc;
+      const g = cv.getContext('2d'); g.scale(sc, sc);
+      const F = (w, z) => w + ' ' + z + 'px Inter, "Segoe UI", Roboto, Arial, sans-serif';
+      const fit = (t, w) => { t = String(t == null ? '' : t); if (g.measureText(t).width <= w) return t; while (t.length > 1 && g.measureText(t + '…').width > w) t = t.slice(0, -1); return t + '…'; };
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#5C3E7D'; g.fillRect(0, 0, W, 6);
+      g.fillStyle = '#1d1b19'; g.font = F('700', 22); g.fillText(fit('Order Planning · ' + X0.title, W - 40), 20, 40);
+      g.font = F('400', 14); g.fillStyle = '#5b5750';
+      g.fillText(fit(X0.sub, W - 40), 20, 64);
+      g.fillText(fit((plFDesc() ? 'Filtered: ' + plFDesc() + ' · ' : '') + X0.rows.length + ' line' + (X0.rows.length === 1 ? '' : 's') + ' · made ' + fmtDT(nowIso()) + ' by ' + actingUserName(), W - 40), 20, 86);
+      let y = HEAD, x = 20;
+      g.fillStyle = '#f3f0ea'; g.fillRect(12, y - 4, W - 24, 30);
+      g.fillStyle = '#5b5750'; g.font = F('600', 12);
+      cols.forEach(([t, w]) => { g.fillText(t.toUpperCase(), x, y + 16); x += w; });
+      y += 30;
+      const sev = { C1:'#2e7d4f', C2:'#b26a00', C4:'#b26a00', C3:'#b3261e', C0:'#b3261e' };
+      rows.forEach((L, i) => {
+        if (i % 2) { g.fillStyle = '#faf8f4'; g.fillRect(12, y, W - 24, RH); }
+        x = 20; const top = y + 19, sub = y + 37;
+        const cell = (main, small, w, col) => { g.font = F('600', 14); g.fillStyle = col || '#1d1b19'; g.fillText(fit(main, w - 10), x, top);
+          if (small){ g.font = F('400', 12); g.fillStyle = '#6f6a62'; g.fillText(fit(small, w - 10), x, sub); } x += w; };
+        cell(L.nextBy ? fmtDate(L.nextBy).replace(/ \d{4}$/, '') : '—', '', cols[0][1]);
+        cell(L.next >= 0 && L.next < 7 ? PL_STAGES[L.next].label : '—', L.next >= 0 && L.next < 7 ? PL_SECTION[L.next] : '', cols[1][1]);
+        cell(L.o.article || L.o.sku, (L.o.sku || '') + (plFlagTxt(L) ? ' · ' + plFlagTxt(L) : ''), cols[2][1]);
+        cell(String(L.qty), '', cols[3][1]);
+        cell(L.o.so, L.o.po, cols[4][1]);
+        cell(plCust(L), plNow(L), cols[5][1]);
+        cell(L.c, '', cols[6][1], sev[L.c]);
+        cell(plSlackTxt(L) || '—', '', cols[7][1], L.slack != null && L.slack < 0 ? '#b3261e' : null);
+        y += RH;
+      });
+      g.font = F('400', 13); g.fillStyle = '#6f6a62';
+      if (X0.rows.length > MAX){ g.fillText('+ ' + (X0.rows.length - MAX) + ' more lines: download the CSV for the full list.', 20, y + 26); y += 40; }
+      g.fillText('Ready: C1 all set · C2 fabric pending · C4 RM not confirmed · C3 both pending · C0 no job card', 20, y + 22);
+      return cv;
+    }
+    async function plShare(){
+      if (!PL_EXPORT) return;
+      const cv = plImage(), name = plFileName('png');
+      const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+      const file = new File([blob], name, { type:'image/png' });
+      try {
+        if (navigator.canShare && navigator.canShare({ files:[file] })){ await navigator.share({ files:[file], title:'Order Planning · ' + PL_EXPORT.title, text:'Order Planning · ' + PL_EXPORT.title }); state.plXMsg = ''; return; }
+      } catch(e){ if (e && e.name === 'AbortError') return; }
+      const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      state.plXMsg = 'Image saved. Attach it in WhatsApp. On a phone, this button opens WhatsApp directly.'; rer();
+    }
     function plWeek(){
-      const open = plOpen(), w = +(state.plWeek || 0), today = todayStr();
+      const open = plOpen(), w = +(state.plWeek || 0), today = todayStr(), fo = plFilt(open);
       const dow = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7, mon = addD(today, -dow + 7 * w), sun = addD(mon, 6);
-      const due = open.filter(L => L.nextBy && ((L.nextBy >= mon && L.nextBy <= sun) || (w === 0 && L.nextBy < mon))).sort(plSort);
+      const due = fo.filter(L => L.nextBy && ((L.nextBy >= mon && L.nextBy <= sun) || (w === 0 && L.nextBy < mon))).sort(plSort);
       const late = due.filter(L => L.nextBy < mon).length;
       const days = [0, 1, 2, 3, 4, 5].map(i => addD(mon, i));
-      return plCover(open) + `
+      return plCover(open) + plFiltBar() + `
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">${['This week', 'Next week', 'Week after'].map((t, i) => `<button type="button" class="btn btn-sm ${w === i ? 'btn-primary' : ''}" data-pl-week="${i}">${t}</button>`).join('')}
         <span class="cell-sub" style="align-self:center;">${fmtDate(mon)} – ${fmtDate(sun)}</span></div>
       <div class="pl-days">${days.map(d => `<div class="pl-day1 ${d === today ? 'pl-today' : ''}"><b>${due.filter(L => L.nextBy === d).length}</b><span>${new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday:'short', day:'numeric', timeZone:'UTC' })}</span></div>`).join('')}</div>
       ${late ? `<div class="cell-sub" style="color:var(--critical);margin:6px 0 10px;"><b>${late} stage starts are already late</b> and are carried into this week at the top.</div>` : ''}
-      <div class="cell-sub" style="margin-bottom:8px;">Stages that must start this week, earliest first, then C1, C2, C4, C3, C0 within a day. ${due.length} in all.</div>
+      <div class="cell-sub" style="margin-bottom:8px;">Stages that must start this week, earliest first, then C1, C2, C4, C3, C0 within a day.</div>
+      ${(PL_EXPORT = { title:'Week list · ' + ['This week', 'Next week', 'Week after'][w], sub:fmtDate(mon) + ' to ' + fmtDate(sun) + ' · stages that must start, earliest first' + (w === 0 && late ? ' (late ones carried in)' : ''), rows:due }, plExportBar(due.length))}
+      ${state.plXMsg ? `<div class="cell-sub" style="margin:-4px 0 8px;">${xe(state.plXMsg)}</div>` : ''}
       ${plRowsTable(due)}`;
     }
     function plToday(){
-      const open = plOpen();
+      const all = plOpen(), open = plFilt(all);
       const B = [
         { t:'Behind: start now', c:'critical', f:L => L.slack != null && L.slack < 0 },
         { t:'Must start today', c:'warn', f:L => L.slack === 0 },
@@ -17200,7 +17293,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const soon = open.filter(L => L.slack != null && L.slack <= 7 && L.next >= 0 && L.next < 7);
       const mx = Math.max(1, ...secs.map(s => soon.filter(L => PL_SECTION[L.next] === s).length));
       const pick = state.plBucket != null ? +state.plBucket : 0;
-      return plCover(open) + `
+      return plCover(all) + plFiltBar() + `
       <div class="pl-buckets">${B.map((b, i) => `<button type="button" class="card pl-bk ${pick === i ? 'pl-bk-on' : ''}" data-pl-bucket="${i}">
         <span class="pill ${b.c}"><span class="dot"></span>${b.t}</span><b>${b.rows.length}</b>
         <span class="cell-sub">${b.rows.slice(0, 3).map(L => xe(L.o.article || L.o.sku)).join(', ')}${b.rows.length > 3 ? '…' : ''}</span></button>`).join('')}</div>
@@ -17209,6 +17302,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
           return `<div class="pl-hrow"><div class="cell-primary">${s}</div><div class="pl-bar" style="display:flex;"><i style="width:${l / mx * 100}%;background:var(--critical)"></i><i style="width:${(r.length - l) / mx * 100}%;background:var(--domain-prod,#5C3E7D)"></i></div><span class="num pl-pct">${r.length}</span></div>`; }).join('')}
         <div class="cell-sub" style="margin-top:6px;">No capacity is set yet, so this shows load, not overload.</div></div>
       <div class="cell-primary" style="margin-bottom:6px;">${xe(B[pick].t)} · ${B[pick].rows.length}</div>
+      ${(PL_EXPORT = { title:'Today · ' + B[pick].t, sub:fmtDate(todayStr()) + ' · by how many days the next stage start is late or due', rows:B[pick].rows }, plExportBar(B[pick].rows.length))}
+      ${state.plXMsg ? `<div class="cell-sub" style="margin:-4px 0 8px;">${xe(state.plXMsg)}</div>` : ''}
       ${plRowsTable(B[pick].rows.slice(0, 150))}${B[pick].rows.length > 150 ? `<div class="cell-sub" style="margin-top:6px;">First 150 shown.</div>` : ''}`;
     }
 
@@ -17312,6 +17407,11 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         .concat(keys.map(k => ({ k, label:plMonthName(k), f:L => L.F && L.F >= today && L.F.slice(0, 7) === k })))
         .concat([{ k:'later', label:'Later', f:L => L.F && L.F.slice(0, 7) > keys[5] }, { k:'nodate', label:'No date', col:'var(--ink-faint)', f:L => !L.F }]);
       B.forEach(b => { b.rows = open.filter(b.f); Object.assign(b, plSum(b.rows)); });
+      // Full POs (JK 11 Dec): a PO is counted once, in the bucket of its LAST open line's date, i.e. the month it can be fully finished.
+      // A PO with any open line that has no date goes to "No date".
+      const poEnd = {}; open.forEach(L => { const p = poEnd[L.o.po] = poEnd[L.o.po] || { nd:false, F:'' }; if (!L.F) p.nd = true; else if (L.F > p.F) p.F = L.F; });
+      const pB = p => p.nd ? 'nodate' : p.F < today ? 'late' : keys.includes(p.F.slice(0, 7)) ? p.F.slice(0, 7) : 'later';
+      B.forEach(b => { b.fullPos = Object.keys(poEnd).filter(po => pB(poEnd[po]) === b.k); b.nFull = b.fullPos.length; });
       const sel = B.find(b => b.k === state.plMonth) || B.find(b => b.k === cur) || B[1];
       const by = state.plMby || 'qty';
       const th = money ? '<th class="num">PO value to MFPL</th><th class="num">Flush out</th>' : '';
@@ -17323,17 +17423,18 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       return plCover(open) + `
       <div class="card" style="padding:14px 18px;">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;"><span class="cell-primary" style="margin-right:6px;">Open factory work by month of the factory date</span>
-          ${[['qty', 'Pieces'], ['lines', 'SKU lines']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-mby="${k}">${t}</button>`).join('')}</div>
+          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-mby="${k}">${t}</button>`).join('')}</div>
+        ${by === 'nFull' ? '<div class="cell-sub" style="margin-bottom:6px;">Each PO counted once, in the month of its last open line\'s factory date: the month the whole PO can be finished.</div>' : ''}
         ${plBars(B, by, by === 'cp' || by === 'flush' ? plL : n => n)}
       </div>
-      <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">SOs</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th class="num">Behind</th>${th}</tr></thead>
+      <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">SOs</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th class="num">Full POs</th><th class="num">Behind</th>${th}</tr></thead>
         <tbody>${B.map(b => `<tr class="clickable" data-pl-month="${b.k}" ${b === sel ? 'style="background:var(--surface-sunken);"' : ''}><td><div class="cell-primary">${xe(b.label)}</div>${b.note ? `<div class="cell-sub">${b.note}</div>` : ''}</td>
-          <td class="num">${b.sos.size}</td><td class="num">${b.pos.size}</td><td class="num">${b.skus.size}</td><td class="num">${b.qty}</td><td class="num">${b.behind ? `<span style="color:var(--critical)">${b.behind}</span>` : '—'}</td>${td(b)}</tr>`).join('')}
-        <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${m.behind}</td>${td(m)}`)(plSum(open))}</tr></tbody></table></div>
+          <td class="num">${b.sos.size}</td><td class="num">${b.pos.size}</td><td class="num">${b.skus.size}</td><td class="num">${b.qty}</td><td class="num">${b.nFull}</td><td class="num">${b.behind ? `<span style="color:var(--critical)">${b.behind}</span>` : '—'}</td>${td(b)}</tr>`).join('')}
+        <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${Object.keys(poEnd).length}</td><td class="num">${m.behind}</td>${td(m)}`)(plSum(open))}</tr></tbody></table></div>
       <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${soRows.length} sales order${soRows.length === 1 ? '' : 's'}, latest factory date last</div>
       ${soRows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>SO</th><th>Customer</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th>Last factory date</th>${th}${money ? '<th class="num">Client still owes (SO)</th>' : ''}</tr></thead>
         <tbody>${soRows.slice(0, 200).map(r => `<tr class="clickable" data-pl-goso="${xe(r.so)}"><td class="mono">${xe(r.so)}</td><td>${xe(r.h.customer || sos[r.so][0].o.customer || '')}${r.h.ic || !r.h.so ? '<div class="cell-sub">Stock order, no client</div>' : ''}${r.m.behind ? `<div class="cell-sub" style="color:var(--critical)">${r.m.behind} behind</div>` : ''}</td>
-          <td class="num">${r.m.pos.size}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${td(r.m)}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+          <td class="num">${r.m.pos.size}${(n => n ? `<div class="cell-sub">${n} finish${n === 1 ? 'es' : ''} here</div>` : '')([...r.m.pos].filter(po => sel.fullPos.includes(po)).length)}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${td(r.m)}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
         ${soRows.length > 200 ? '<div class="cell-sub" style="margin-top:6px;">First 200 shown.</div>' : ''}` : '<div class="card empty-note" style="padding:16px;">Nothing in this month.</div>'}
       <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Flush out is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. "Client still owes" is the whole SO\'s value less what has been collected, before GST.' : ''}</div>`;
     }
@@ -17581,6 +17682,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       + '.pl-board{display:grid;grid-template-columns:repeat(8,minmax(150px,1fr));gap:8px;min-width:1240px}.pl-lane{background:var(--surface-sunken);border-radius:10px;padding:8px;min-height:160px}'
       + '.pl-lh{display:flex;justify-content:space-between;gap:6px;font-size:12.5px;font-weight:600;margin-bottom:6px}.pl-tile{display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:6px;font:inherit;font-size:12.5px;color:inherit;cursor:pointer}.pl-tile:hover{border-color:var(--line-strong)}.pl-tb{border-left-color:var(--critical)}.pl-ts{border-left-color:var(--warn)}'
       + '.pl-days{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.pl-day1{border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;background:var(--surface)}.pl-day1 b{display:block;font-size:22px}.pl-day1 span{font-size:12.5px;color:var(--ink-soft)}.pl-today{border-color:var(--domain-prod,#5C3E7D);background:var(--domain-prod-tint,#EBE2F2)}'
+      + '.pl-fbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;margin-bottom:10px}.pl-fbar .input{width:auto;flex:1 1 180px;min-width:150px;margin:0}.pl-fbar #plFq{flex:2 1 220px}'
+      + '.pl-xbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.pl-xbar .cell-sub{flex:1 1 200px}'
       + '.pl-buckets{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.pl-bk{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;padding:12px 14px;font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line)}.pl-bk b{font-size:26px}.pl-bk-on{outline:2px solid var(--domain-prod,#5C3E7D)}'
       + '.pl-mrow{grid-template-columns:minmax(0,9em) minmax(0,1fr) 6em}'
       + '@media(max-width:720px){.pl-days{grid-template-columns:repeat(3,minmax(0,1fr))}}'
@@ -17600,18 +17703,25 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     function rer(){ renderAll(); }
     function plWire(){
       const c = document.getElementById('content'); if (!c) return;
-      c.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.plTab = b.dataset.plTab; state.plMsg = ''; rer(); }));
+      c.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.plTab = b.dataset.plTab; state.plMsg = ''; state.plXMsg = ''; rer(); }));
       c.querySelectorAll('[data-pl-only]').forEach(b => b.addEventListener('click', () => { state.plOnly = b.dataset.plOnly; state.plShow = 60; rer(); }));
       c.querySelectorAll('[data-pl-so]').forEach(b => b.addEventListener('click', () => { state.plOpenSo = state.plOpenSo === b.dataset.plSo ? null : b.dataset.plSo; rer(); }));
       c.querySelectorAll('[data-pl-more]').forEach(b => b.addEventListener('click', () => { state.plShow = (state.plShow || 60) + 60; rer(); }));
-      c.querySelectorAll('[data-pl-week]').forEach(b => b.addEventListener('click', () => { state.plWeek = +b.dataset.plWeek; rer(); }));
+      c.querySelectorAll('[data-pl-week]').forEach(b => b.addEventListener('click', () => { state.plWeek = +b.dataset.plWeek; state.plXMsg = ''; rer(); }));
       c.querySelectorAll('[data-pl-month]').forEach(b => b.addEventListener('click', () => { state.plMonth = b.dataset.plMonth; rer(); }));
       c.querySelectorAll('[data-pl-mby]').forEach(b => b.addEventListener('click', () => { state.plMby = b.dataset.plMby; rer(); }));
       c.querySelectorAll('[data-pl-ach]').forEach(b => b.addEventListener('click', () => { state.plAch = b.dataset.plAch; rer(); }));
       c.querySelectorAll('[data-pl-aby]').forEach(b => b.addEventListener('click', () => { state.plAby = b.dataset.plAby; rer(); }));
       c.querySelectorAll('[data-pl-goso]').forEach(b => b.addEventListener('click', () => { state.plTab = 'drill'; state.plQ = b.dataset.plGoso; state.plOpenSo = b.dataset.plGoso; state.plOnly = 'all'; rer(); window.scrollTo(0, 0); }));
       c.querySelectorAll('[data-pl-hz]').forEach(b => b.addEventListener('click', () => { state.plHz = +b.dataset.plHz; rer(); }));
-      c.querySelectorAll('[data-pl-bucket]').forEach(b => b.addEventListener('click', () => { state.plBucket = +b.dataset.plBucket; rer(); }));
+      c.querySelectorAll('[data-pl-bucket]').forEach(b => b.addEventListener('click', () => { state.plBucket = +b.dataset.plBucket; state.plXMsg = ''; rer(); }));
+      const fq = c.querySelector('#plFq');
+      if (fq){ let t = null; fq.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { plF().q = fq.value; state.plXMsg = ''; rer(); const n = document.getElementById('plFq'); if (n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); }); }
+      const fst = c.querySelector('#plFst'); if (fst) fst.addEventListener('change', () => { plF().st = fst.value; state.plXMsg = ''; rer(); });
+      const fc = c.querySelector('#plFc'); if (fc) fc.addEventListener('change', () => { plF().c = fc.value; state.plXMsg = ''; rer(); });
+      const fx = c.querySelector('#plFx'); if (fx) fx.addEventListener('click', () => { state.plF = null; state.plXMsg = ''; rer(); });
+      const xc = c.querySelector('#plCsv'); if (xc) xc.addEventListener('click', plCsv);
+      const xs = c.querySelector('#plShare'); if (xs) xs.addEventListener('click', () => { plShare().catch(e => { console.error('planning share', e); state.plXMsg = 'Could not make the image: ' + e.message; rer(); }); });
       const gs = c.querySelector('#plGroup'); if (gs) gs.addEventListener('change', () => { state.plGroup = gs.value; rer(); });
       const q = c.querySelector('#plQ');
       if (q){ let t = null; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { state.plQ = q.value; state.plShow = 60; rer(); const n = document.getElementById('plQ'); if (n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); }); }
