@@ -491,12 +491,22 @@
   .linked-chip .lc-sub{ color:var(--ink-soft); font-size:11.5px; margin-top:2px; }
 
   .jc-edit-stages{ border:1px solid var(--line); border-radius:10px; overflow-x:auto; }
-  table.jc-edit-table{ width:100%; border-collapse:collapse; font-size:12.5px; min-width:640px; color:inherit; }
+  table.jc-edit-table{ width:100%; border-collapse:collapse; font-size:12.5px; min-width:720px; color:inherit; }
   table.jc-edit-table th{ text-align:left; padding:8px 10px; background:var(--surface-sunken); font-size:10.5px; text-transform:uppercase; letter-spacing:.03em; color:var(--ink-faint); border-bottom:1px solid var(--line); }
   table.jc-edit-table td{ padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:middle; }
   table.jc-edit-table tr:last-child td{ border-bottom:none; }
   table.jc-edit-table input[type="date"]{ border:1px solid var(--line); border-radius:6px; padding:5px 7px; background:var(--paper); color:var(--ink); width:100%; }
   table.jc-edit-table input[type="checkbox"]{ width:16px; height:16px; }
+  /* 21 Dec (JK): job card dates typed and shown day first, with a calendar and a clear button */
+  .jc-day{ display:flex; align-items:center; gap:4px; min-width:0; }
+  .jc-day input[type="text"]{ flex:1 1 auto; min-width:0; width:100%; border:1px solid var(--line); border-radius:6px; padding:6px 8px; background:var(--paper); color:var(--ink); font:inherit; font-variant-numeric:tabular-nums; }
+  .jc-day.bad input[type="text"]{ border-color:var(--critical); outline:2px solid var(--critical); outline-offset:0; }
+  .jc-day-cal, .jc-day-x{ flex:none; position:relative; overflow:hidden; width:34px; height:34px; border:1px solid var(--line); border-radius:6px; background:var(--surface); color:var(--ink-soft); font-size:15px; line-height:1; cursor:pointer; padding:0; }
+  .jc-day-x{ font-size:19px; color:var(--critical); }
+  .jc-day-x[hidden]{ display:none; }
+  .jc-day-cal input[type="date"]{ position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border:0; padding:0; margin:0; }
+  .jc-day-hint{ font-size:11px; color:var(--ink-faint); margin-top:3px; min-height:13px; }
+  .jc-day-hint.bad{ color:var(--critical); }
 
   .material-row-grid{ display:grid; grid-template-columns:50px 1fr 110px 32px; gap:8px; align-items:center; margin-bottom:8px; }
   .material-row-grid input{ border:1px solid var(--line); border-radius:7px; padding:7px 9px; background:var(--paper); color:var(--ink); width:100%; }
@@ -775,7 +785,8 @@ var STORES = {
   ob_size_log:{ t:'value' },
   ob_approval_rules:{ t:'value' },
   ob_plan_settings:{ t:'value' },
-  ob_plan_values:{ t:'value' }
+  ob_plan_values:{ t:'value' },
+  ob_rm_cash:{ t:'map', n:8 }
 };
 var USER_RE = /^ob_(profiles$|approver_me$|inbox_read_|inbox_seen_|mute_|unfollow_)/;   // kept per signed-in user
 function cfgFor(k){ if (Object.prototype.hasOwnProperty.call(STORES, k)) return STORES[k]; if (USER_RE.test(k) && /^[A-Za-z0-9_]+$/.test(k)) return { t:'user' }; return null; }
@@ -797,7 +808,7 @@ var timer = null, inflight = null, failCount = 0, conflictCount = 0, heldCount =
 // be able to wipe other people's records again. Code that really removes many records at once calls OB.allowDeletes(store, n) first.
 var DEL_MAX = 3, delAllow = {};
 OB.allowDeletes = function(store, n){ delAllow[store] = (delAllow[store] || 0) + (+n || 0); };
-var STORE_NAMES = { ob_po_requests:'PO requests', ob_order_ops:'order line details', ob_job_cards:'job cards', ob_slot_bookings:'slot bookings', ob_so_requests:'SO approval requests',
+var STORE_NAMES = { ob_rm_cash:'raw material cash requests', ob_po_requests:'PO requests', ob_order_ops:'order line details', ob_job_cards:'job cards', ob_slot_bookings:'slot bookings', ob_so_requests:'SO approval requests',
   ob_so_revisions:'SO revisions', ob_fabric_entries:'fabric entries', ob_fabric_challans:'challans', ob_fabric_receipts:'fabric receipts', ob_wh_tags:'tags', ob_site_details:'site details', ob_po_links:'PO links', ob_dispatch_day:'dispatch day', ob_stock_blocks:'stock blocks' };
 
 // snapB: every shared bucket as last known (page load, then own saves and buckets fetched by the live update).
@@ -6727,9 +6738,9 @@ function saveJobcardDraft(){
     id: existing ? existing.id : 'jc_'+d.jobCardNumber.trim().toLowerCase().replace(/[^a-z0-9]/g,''),
     jobCardNumber: d.jobCardNumber.trim(),
     clientName: d.clientName.trim(),
-    cardDateRaw: d.cardDate ? fmtDate(d.cardDate) : (existing ? existing.cardDateRaw : '—'),
-    cardDateISO: d.cardDate || (existing ? existing.cardDateISO : ''),
-    deadlineDate: d.deadlineDate || (existing ? existing.deadlineDate : ''),
+    cardDateRaw: d.cardDate ? fmtDate(d.cardDate) : (existing && !(d.clr || []).includes('cardDate') ? existing.cardDateRaw : '—'),
+    cardDateISO: d.cardDate || (existing && !(d.clr || []).includes('cardDate') ? existing.cardDateISO : ''),
+    deadlineDate: d.deadlineDate || (existing && !(d.clr || []).includes('deadlineDate') ? existing.deadlineDate : ''),
     workOrderNumber: d.workOrderNumber.trim(),
     productCode: d.productCode.trim(),
     qty: d.qty.trim() || '—',
@@ -6791,6 +6802,68 @@ function renderJobCardCapture(){
   `;
 }
 
+// ---- 21 Dec (JK): job card dates were typed in the phone's own date box, which many phones show month first
+// (mm/dd/yyyy), so 3 Aug and 8 Mar got mixed up, and a date couldn't be cleared on a phone. Every date on the capture
+// form is now typed and shown day first (13-08-2026), with a calendar button and a × to clear it. Typing "130826",
+// "13/8/26", "13.08.2026", "13 Aug 26" or just "13/8" (year left out: the nearest one to today) all work.
+const JC_MON = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, sept:9, oct:10, nov:11, dec:12 };
+function jcEsc(v){ return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function jcDayRead(raw, ref){
+  let t = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!t) return null;
+  ref = ref || todayStr();
+  t = t.replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/\s*([\/\-.,])\s*/g, '$1').replace(/\s+/g, ' ');
+  let d, m, y, m2;
+  if ((m2 = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +m2[1]; m = +m2[2]; d = +m2[3]; }
+  else if ((m2 = /^(\d{2})(\d{2})(\d{2}|\d{4})?$/.exec(t))) { d = +m2[1]; m = +m2[2]; y = m2[3]; }
+  else if ((m2 = /^(\d{1,2})[\/\-. ](\d{1,2})(?:[\/\-. ](\d{2}|\d{4}))?$/.exec(t))) { d = +m2[1]; m = +m2[2]; y = m2[3]; }
+  else if ((m2 = /^(\d{1,2})[\/\-. ]?([a-z]{3,9})\.?(?:[\/\-., ](\d{2}|\d{4}))?$/.exec(t))) { d = +m2[1]; m = JC_MON[m2[2]] || JC_MON[m2[2].slice(0, 3)] || 0; y = m2[3]; }
+  else return null;
+  const noYear = y === undefined || y === '' || y === null;
+  if (!noYear){ y = String(y); y = y.length === 2 ? 2000 + +y : +y; }
+  const ok = (yy) => { if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return ''; const x = new Date(Date.UTC(yy, m - 1, d));
+    return x.getUTCMonth() === m - 1 && x.getUTCDate() === d ? x.toISOString().slice(0, 10) : ''; };
+  let iso = '';
+  if (noYear){
+    // no year written: the year that puts the date nearest to today
+    const ry = +ref.slice(0, 4), t0 = Date.parse(ref + 'T00:00:00Z');
+    [ry - 1, ry, ry + 1].map(ok).filter(Boolean).forEach(c => { if (!iso || Math.abs(Date.parse(c + 'T00:00:00Z') - t0) < Math.abs(Date.parse(iso + 'T00:00:00Z') - t0)) iso = c; });
+  } else iso = ok(y);
+  // a year more than 2 away from today is a misread or a typo (e.g. 13-08-20 typed half way)
+  if (!iso || Math.abs(+iso.slice(0, 4) - +ref.slice(0, 4)) > 2) return null;
+  return { iso, noYear };
+}
+const jcDayParse = raw => (jcDayRead(raw) || {}).iso || '';
+const jcDayFmt = iso => iso ? iso.slice(8, 10) + '-' + iso.slice(5, 7) + '-' + iso.slice(0, 4) : '';
+const jcDayHint = iso => iso ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(iso + 'T00:00:00Z').getUTCDay()] + ' ' + fmtDate(iso) : '';
+// a date on the draft: "cardDate", "deadlineDate", or "s<row>:start" / "s<row>:end"
+function jcDayGet(d, k){ if (k === 'cardDate' || k === 'deadlineDate') return d[k] || ''; const m = /^s(\d+):(start|end)$/.exec(k); return m && d.stages[+m[1]] ? d.stages[+m[1]][m[2]] || '' : ''; }
+function jcDayPut(d, k, iso){ if (k === 'cardDate' || k === 'deadlineDate'){ d[k] = iso; return; } const m = /^s(\d+):(start|end)$/.exec(k); if (m && d.stages[+m[1]]) d.stages[+m[1]][m[2]] = iso; }
+const jcDayText = (d, k) => d.dtxt && Object.prototype.hasOwnProperty.call(d.dtxt, k) ? d.dtxt[k] : jcDayFmt(jcDayGet(d, k));
+// dates typed that aren't a real day: saving waits until they are fixed or cleared
+function jcDayBad(d){ return Object.keys((d && d.dtxt) || {}).filter(k => String(d.dtxt[k]).trim() && !jcDayParse(d.dtxt[k])); }
+function jcDateField(d, k, label, extraStyle){
+  const txt = jcDayText(d, k), iso = jcDayGet(d, k), bad = !!(String(txt).trim() && !jcDayParse(txt));
+  return `<div class="jc-day ${bad ? 'bad' : ''}"><input type="text" inputmode="numeric" autocomplete="off" placeholder="dd-mm-yyyy" data-jc-day="${k}" aria-label="${jcEsc(label)} (day-month-year)" value="${jcEsc(txt)}"${extraStyle ? ` style="${extraStyle}"` : ''}>`
+    + `<button type="button" class="jc-day-cal" title="Pick from a calendar" aria-label="Pick ${jcEsc(label)} from a calendar">&#128197;<input type="date" data-jc-day-pick="${k}" tabindex="-1" value="${iso}"></button>`
+    + `<button type="button" class="jc-day-x" data-jc-day-clear="${k}" title="Clear this date" aria-label="Clear ${jcEsc(label)}" ${String(txt).trim() ? '' : 'hidden'}>&times;</button></div>`
+    + `<div class="jc-day-hint ${bad ? 'bad' : ''}" data-jc-day-hint="${k}">${bad ? 'Not a date. Type day-month-year, e.g. 13-08-2026' : iso ? jcDayHint(iso) : ''}</div>`;
+}
+// one typed / picked / cleared date: the draft and the boxes on screen are updated in place (no redraw, so the phone keyboard stays open)
+function jcDayApply(k, txt, final){
+  const d = state.jobcardDraft; if (!d) return;
+  d.dtxt = d.dtxt || {}; d.clr = d.clr || [];
+  const t = String(txt == null ? '' : txt).trim(), iso = jcDayParse(t);
+  jcDayPut(d, k, iso);
+  if (!t){ delete d.dtxt[k]; if (!d.clr.includes(k)) d.clr.push(k); }
+  else { d.clr = d.clr.filter(x => x !== k); if (iso && final) delete d.dtxt[k]; else d.dtxt[k] = txt; }
+  const el = document.querySelector(`[data-jc-day="${k}"]`), hint = document.querySelector(`[data-jc-day-hint="${k}"]`), x = document.querySelector(`[data-jc-day-clear="${k}"]`), pk = document.querySelector(`[data-jc-day-pick="${k}"]`);
+  const bad = final && !!t && !iso;
+  if (el){ if (final && iso) el.value = jcDayFmt(iso); else if (el.value !== txt) el.value = txt; el.parentElement.classList.toggle('bad', bad); }
+  if (hint){ hint.textContent = bad ? 'Not a date. Type day-month-year, e.g. 13-08-2026' : iso ? jcDayHint(iso) : ''; hint.classList.toggle('bad', bad); }
+  if (x) x.hidden = !t;
+  if (pk) pk.value = iso;
+}
 function renderJobCardCaptureForm(d){
   const linkedRow = d.linkedPo ? JOBCARD_ORDERS.find(r=>r.po===d.linkedPo) : null;
   const matches = jobcardOrderMatches(d.linkQuery);
@@ -6804,8 +6877,8 @@ function renderJobCardCaptureForm(d){
           <div class="field-grid" style="margin-top:12px;">
             <div class="${fcls('jobCardNumber')}"><label>Job card #</label><input id="jc_jobCardNumber" placeholder="e.g. 259" value="${d.jobCardNumber}"></div>
             <div class="${fcls('clientName')}"><label>Client name</label><input id="jc_clientName" value="${d.clientName}"></div>
-            <div class="${fcls('cardDate')}"><label>Card date</label><input id="jc_cardDate" type="date" value="${d.cardDate}"></div>
-            <div class="${fcls('deadlineDate')}"><label>Deadline date</label><input id="jc_deadlineDate" type="date" value="${d.deadlineDate}"></div>
+            <div class="${fcls('cardDate')}"><label>Card date</label>${jcDateField(d, 'cardDate', 'Card date')}</div>
+            <div class="${fcls('deadlineDate')}"><label>Deadline date</label>${jcDateField(d, 'deadlineDate', 'Deadline date')}</div>
             <div class="${fcls('workOrderNumber')}"><label>Work order number</label><input id="jc_workOrderNumber" value="${d.workOrderNumber}"></div>
             <div class="${fcls('productCode')}"><label>Product code</label><input id="jc_productCode" value="${d.productCode}"></div>
             <div class="${fcls('qty')}"><label>Qty</label><input id="jc_qty" value="${d.qty}"></div>
@@ -6839,8 +6912,8 @@ function renderJobCardCaptureForm(d){
               <tbody>${d.stages.map((s,i)=>`
                 <tr>
                   <td>${s.label}</td>
-                  <td><input type="date" data-jc-stage-field="${i}:start" value="${s.start}"></td>
-                  <td><input type="date" data-jc-stage-field="${i}:end" value="${s.end}"></td>
+                  <td>${jcDateField(d, 's' + i + ':start', s.label + ' start date', (state.xJcStageUnsure || []).includes(i + ':start') ? 'outline:2px solid var(--warn);outline-offset:1px;' : '')}</td>
+                  <td>${jcDateField(d, 's' + i + ':end', s.label + ' end date', (state.xJcStageUnsure || []).includes(i + ':end') ? 'outline:2px solid var(--warn);outline-offset:1px;' : '')}</td>
                   <td><input type="checkbox" data-jc-stage-field="${i}:sup" ${s.sup?'checked':''}></td>
                   <td><input type="checkbox" data-jc-stage-field="${i}:mgr" ${s.mgr?'checked':''}></td>
                 </tr>`).join('')}</tbody>
@@ -7025,7 +7098,7 @@ function renderJobCardDetail(id){
         <div><div class="f-k">PO number</div><div class="f-v mono">${jc.linkedPo || '—'}</div></div>
         <div><div class="f-k">Product code</div><div class="f-v mono">${jc.productCode || '—'}</div></div>
         <div><div class="f-k">Qty</div><div class="f-v">${jc.qty || '—'}</div></div>
-        <div><div class="f-k">Card date</div><div class="f-v">${jc.cardDateRaw || '—'}</div></div>
+        <div><div class="f-k">Card date</div><div class="f-v">${jc.cardDateISO ? fmtDate(jc.cardDateISO) : (jc.cardDateRaw || '—')}</div></div>
         <div><div class="f-k">Deadline date</div><div class="f-v">${jc.deadlineDate ? fmtDate(jc.deadlineDate) : '—'}</div></div>
         <div><div class="f-k">Last scanned</div><div class="f-v">${jc.scanCount} scan${jc.scanCount!==1?'s':''} · ${fmtDT(jc.updatedAt)}</div></div>
       </div>
@@ -7037,7 +7110,7 @@ function renderJobCardDetail(id){
             ${jc.stages.map((s,i) => `
               <div class="jc-stage-row ${st.gapIndexes.includes(i)?'gap':''} ${st.furthestIndex===i?'current':''}">
                 <div class="jc-stage-label">${s.label}</div>
-                <div class="jc-stage-dates">${s.startDateRaw ? `Start ${s.startDateRaw}` : '—'}${s.endDateRaw ? ` &rarr; End ${s.endDateRaw}` : ''}</div>
+                <div class="jc-stage-dates">${(s.startDateISO || s.startDateRaw) ? `Start ${s.startDateISO ? fmtDate(s.startDateISO) : s.startDateRaw}` : '—'}${(s.endDateISO || s.endDateRaw) ? ` &rarr; End ${s.endDateISO ? fmtDate(s.endDateISO) : s.endDateRaw}` : ''}</div>
                 <div class="jc-stage-sig">${s.supervisorSigned?'<span class="pill good">Supervisor ✓</span>':'<span class="pill neutral">Supervisor —</span>'} ${s.managerSigned?'<span class="pill good">Manager ✓</span>':'<span class="pill neutral">Manager —</span>'}</div>
               </div>`).join('')}
           </div>
@@ -8055,6 +8128,9 @@ function realDataBanner(module){
   const cls = cov.status === 'none' ? 'critical' : cov.status === 'partial' ? 'warn' : 'good';
   return head + `<div class="preview-banner"><div><span class="pill ${cls}"><span class="dot"></span>${cov.label}</span> ${cov.note}</div></div>`;
 }
+// 21 Dec (JK): a search box that redraws the screen on every letter must put the cursor back in the NEW box. The old code
+// focused the box it had before the redraw, which is no longer on the page, so typing stopped after one letter.
+function xRefocus(id){ const el = document.getElementById(id); if (!el) return; el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch(e){} }
 function renderAll(){
   // A role losing access to its current module — because an admin just changed the
   // permission matrix, or because the role switcher moved to a role that can't see it —
@@ -8120,7 +8196,7 @@ function wireContentEvents(){
   }));
 
   const searchInput = document.getElementById('searchInput');
-  if (searchInput) searchInput.addEventListener('input', (e) => { state.search = e.target.value; renderAll(); searchInput.focus(); searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length); });
+  if (searchInput) searchInput.addEventListener('input', (e) => { state.search = e.target.value; renderAll(); xRefocus('searchInput'); });
   document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => { state.statusFilter = b.dataset.filter; renderAll(); }));
 
   // SO expand/collapse, PO raise / supply-confirm from the sub-table
@@ -8389,7 +8465,7 @@ function wireContentEvents(){
     else if (m.type === 'challan'){ const c = FABRIC_CHALLANS.find(x=>x.id===m.id); if (c) printDocument(printableChallanHtml(c), {top:true}); }
   });
   const fabLogSearch = document.getElementById('fabLogSearch');
-  if (fabLogSearch) fabLogSearch.addEventListener('input', (e) => { state.fabricLogSearch = e.target.value; renderAll(); fabLogSearch.focus(); fabLogSearch.setSelectionRange(fabLogSearch.value.length, fabLogSearch.value.length); });
+  if (fabLogSearch) fabLogSearch.addEventListener('input', (e) => { state.fabricLogSearch = e.target.value; renderAll(); xRefocus('fabLogSearch'); });
   const fabLogDownloadCsv = document.getElementById('fabLogDownloadCsv');
   if (fabLogDownloadCsv) fabLogDownloadCsv.addEventListener('click', () => {
     const headers = ['Material','SKU','Furniture PO','Furnishings PO','Qty','Unit','Received','Status'];
@@ -8516,7 +8592,7 @@ function wireContentEvents(){
       window.xJcRead(f); });
     document.body.appendChild(inp); inp.click();
   }));
-  const jcTextFieldMap = { jc_jobCardNumber:'jobCardNumber', jc_clientName:'clientName', jc_cardDate:'cardDate', jc_deadlineDate:'deadlineDate', jc_workOrderNumber:'workOrderNumber', jc_productCode:'productCode', jc_qty:'qty', jc_factoryRemarks:'factoryRemarks', jc_designTeamRemarks:'designTeamRemarks' };
+  const jcTextFieldMap = { jc_jobCardNumber:'jobCardNumber', jc_clientName:'clientName', jc_workOrderNumber:'workOrderNumber', jc_productCode:'productCode', jc_qty:'qty', jc_factoryRemarks:'factoryRemarks', jc_designTeamRemarks:'designTeamRemarks' };
   Object.keys(jcTextFieldMap).forEach(fieldId => {
     const el = document.getElementById(fieldId);
     if (!el || !state.jobcardDraft) return;
@@ -8550,6 +8626,24 @@ function wireContentEvents(){
       s[field] = (field==='sup'||field==='mgr') ? el.checked : el.value;
     });
   });
+  // day-first dates (21 Dec): typing, the calendar button and the × clear button
+  document.querySelectorAll('[data-jc-day]').forEach(el => {
+    const k = el.dataset.jcDay;
+    el.addEventListener('input', ev => {
+      // "13" → "13-", "13-08" → "13-08-" while typing digits, so a phone's number pad is enough
+      if (ev.inputType === 'insertText' && /^\d{2}$|^\d{2}-\d{2}$/.test(el.value)) el.value += '-';
+      jcDayApply(k, el.value, false);
+    });
+    el.addEventListener('change', () => jcDayApply(k, el.value, true));
+  });
+  document.querySelectorAll('[data-jc-day-pick]').forEach(el => {
+    el.addEventListener('click', () => { try { if (el.showPicker) el.showPicker(); } catch(e){} });
+    el.addEventListener('change', () => jcDayApply(el.dataset.jcDayPick, el.value ? jcDayFmt(el.value) : '', true));
+  });
+  document.querySelectorAll('[data-jc-day-clear]').forEach(b => b.addEventListener('click', () => {
+    jcDayApply(b.dataset.jcDayClear, '', true);
+    const el = document.querySelector(`[data-jc-day="${b.dataset.jcDayClear}"]`); if (el) el.focus();
+  }));
   document.querySelectorAll('[data-jc-mat-field]').forEach(el => {
     const [idx, field] = el.dataset.jcMatField.split(':');
     el.addEventListener('input', () => { state.jobcardDraft.materials[Number(idx)][field] = el.value; });
@@ -8564,7 +8658,16 @@ function wireContentEvents(){
     renderAll();
   }));
   const jcSaveCard = document.getElementById('jcSaveCard');
-  if (jcSaveCard) jcSaveCard.addEventListener('click', () => { saveJobcardDraft(); renderAll(); });
+  if (jcSaveCard) jcSaveCard.addEventListener('click', () => {
+    const bad = jcDayBad(state.jobcardDraft);
+    if (bad.length){
+      bad.forEach(k => jcDayApply(k, state.jobcardDraft.dtxt[k], true));
+      const note = document.querySelector('.detail-foot .confirmed-meta');
+      if (note){ note.textContent = 'Fix or clear the date' + (bad.length > 1 ? 's' : '') + ' outlined in red first (day-month-year, e.g. 13-08-2026).'; note.style.color = 'var(--critical)'; }
+      const el = document.querySelector(`[data-jc-day="${bad[0]}"]`); if (el){ el.scrollIntoView({ block:'center' }); el.focus(); }
+      return;
+    }
+    saveJobcardDraft(); renderAll(); });
   const jcDiscardCard = document.getElementById('jcDiscardCard');
   if (jcDiscardCard) jcDiscardCard.addEventListener('click', () => { state.jobcardDraft = null; state.jobcardMethod = null; renderAll(); });
 
@@ -8580,7 +8683,7 @@ function wireContentEvents(){
   const jcClearStage = document.getElementById('jcClearStage');
   if (jcClearStage) jcClearStage.addEventListener('click', () => { state.jobcardStageFilter = null; renderAll(); });
   const jcSearchInput = document.getElementById('jcSearchInput');
-  if (jcSearchInput) jcSearchInput.addEventListener('input', (e) => { state.jobcardSearch = e.target.value; renderAll(); jcSearchInput.focus(); jcSearchInput.setSelectionRange(jcSearchInput.value.length, jcSearchInput.value.length); });
+  if (jcSearchInput) jcSearchInput.addEventListener('input', (e) => { state.jobcardSearch = e.target.value; renderAll(); xRefocus('jcSearchInput'); });
   const jcUnlinkedOnly = document.getElementById('jcUnlinkedOnly');
   if (jcUnlinkedOnly) jcUnlinkedOnly.addEventListener('change', (e) => { state.jobcardUnlinkedOnly = e.target.checked; renderAll(); });
   const jcFlaggedOnly = document.getElementById('jcFlaggedOnly');
@@ -8597,7 +8700,7 @@ function wireContentEvents(){
 
   // Job Card Station — Orders (PO Summary import)
   const jcOrdersSearch = document.getElementById('jcOrdersSearch');
-  if (jcOrdersSearch) jcOrdersSearch.addEventListener('input', (e) => { state.jobcardOrdersSearch = e.target.value; renderAll(); jcOrdersSearch.focus(); jcOrdersSearch.setSelectionRange(jcOrdersSearch.value.length, jcOrdersSearch.value.length); });
+  if (jcOrdersSearch) jcOrdersSearch.addEventListener('input', (e) => { state.jobcardOrdersSearch = e.target.value; renderAll(); xRefocus('jcOrdersSearch'); });
   const jcImportFile = document.getElementById('jcImportFile');
   if (jcImportFile) jcImportFile.addEventListener('change', (e) => { const file = e.target.files[0]; if (file) handleJobcardCsvImport(file); });
   const jcDropzone = document.getElementById('jcDropzone');
@@ -9032,7 +9135,7 @@ function wireContentEvents(){
   if (cancelWhReceive) cancelWhReceive.addEventListener('click', () => { state.whReceiveCart = new Set(); state.whReceiveScanError = ''; renderAll(); });
 
   const whLogSearch = document.getElementById('whLogSearch');
-  if (whLogSearch) whLogSearch.addEventListener('input', (e) => { state.whLogSearch = e.target.value; renderAll(); whLogSearch.focus(); whLogSearch.setSelectionRange(whLogSearch.value.length, whLogSearch.value.length); });
+  if (whLogSearch) whLogSearch.addEventListener('input', (e) => { state.whLogSearch = e.target.value; renderAll(); xRefocus('whLogSearch'); });
   const whLogDownloadCsv = document.getElementById('whLogDownloadCsv');
   if (whLogDownloadCsv) whLogDownloadCsv.addEventListener('click', () => {
     const headers = ['Tag','Article','SKU','SO','PO','Qty','Unit','Packed','Status'];
@@ -15338,12 +15441,20 @@ function xJcApply(R){
   const U = new Set(R.uncertainFields || []); const unsure = []; const stU = [];
   const hdr = { jobCardNumber:'Job card #', clientName:'Client name', workOrderNumber:'Work order number', productCode:'Product code', qty:'Qty' };
   Object.keys(hdr).forEach(k => { d[k] = (cur[k] || '').trim() || xJcClean(R[k]); if (U.has(k)){ d.uncertain.push(k); unsure.push(hdr[k]); } });
-  [['cardDate', 'Card date'], ['deadlineDate', 'Deadline date']].forEach(([k, lab]) => { const iso = R[k + 'ISO'], raw = R[k + 'Raw'];
-    d[k] = cur[k] || iso || ''; if ((raw && !iso) || U.has(k)){ d.uncertain.push(k); unsure.push(lab + (raw && !iso ? ` (read as "${xJcClean(raw)}")` : '')); } });
+  // 21 Dec (JK): a handwritten date the reader couldn't turn into a day ("13/8", "13 Aug") is read again here, day first,
+  // and flagged; one that still isn't a date is put in its box as written (red) so it is fixed or cleared before saving.
+  const dRaw = {};
+  const day = (raw, iso) => { raw = xJcClean(raw); const r = raw ? jcDayRead(raw) : null;
+    const v = iso || (r && r.iso) || '';
+    return { v, raw, why:!raw ? '' : !v ? ` (read as "${raw}", not a date)` : (!iso || r && r.noYear) ? ` (read as "${raw}", taken as ${fmtDate(v)}${r && r.noYear ? ', no year written' : ''})` : '' }; };
+  [['cardDate', 'Card date'], ['deadlineDate', 'Deadline date']].forEach(([k, lab]) => { const x = day(R[k + 'Raw'], R[k + 'ISO']);
+    d[k] = cur[k] || x.v || ''; if (x.raw && !x.v) dRaw[k] = x.raw;
+    if (x.why || U.has(k)){ d.uncertain.push(k); unsure.push(lab + x.why); } });
   d.stages.forEach((s, i) => { const r = (R.stages || [])[i] || {};
-    s.start = r.startDateISO || ''; s.end = r.endDateISO || ''; s.sup = !!r.supervisorSigned; s.mgr = !!r.managerSigned;
-    [['startDate', 'start', 'start date'], ['endDate', 'end', 'end date']].forEach(([f, ff, lab]) => { const raw = r[f + 'Raw'], iso = r[f + 'ISO'];
-      if (U.has(`stages.${i}.${f}`) || (raw && !iso)){ stU.push(i + ':' + ff); unsure.push(`${s.label} ${lab}` + (raw && !iso ? ` (read as "${xJcClean(raw)}")` : '')); } });
+    s.sup = !!r.supervisorSigned; s.mgr = !!r.managerSigned;
+    [['startDate', 'start', 'start date'], ['endDate', 'end', 'end date']].forEach(([f, ff, lab]) => { const x = day(r[f + 'Raw'], r[f + 'ISO']);
+      s[ff] = x.v; if (x.raw && !x.v) dRaw['s' + i + ':' + ff] = x.raw;
+      if (U.has(`stages.${i}.${f}`) || x.why){ stU.push(i + ':' + ff); unsure.push(`${s.label} ${lab}` + x.why); } });
     [['supervisorSigned', 'sup', 'supervisor signature'], ['managerSigned', 'mgr', 'manager signature']].forEach(([f, ff, lab]) => { if (U.has(`stages.${i}.${f}`)){ stU.push(i + ':' + ff); unsure.push(`${s.label} ${lab}`); } });
   });
   d.factoryRemarks = xJcClean(R.factoryRemarks); d.designTeamRemarks = xJcClean(R.designTeamRemarks);
@@ -15360,6 +15471,8 @@ function xJcApply(R){
   }
   d.materials = d.materials.length ? d.materials.map((m, i) => ({ slNo:String(i + 1), material:m.material, qty:m.qty })) : [{ slNo:'1', material:'', qty:'' }];
   d.linkedPo = cur.linkedPo || (ex && ex.linkedPo) || ''; d.linkQuery = cur.linkQuery || '';
+  // what was written but isn't a date, where nothing saved fills the box: shown as written, in red
+  d.dtxt = {}; Object.keys(dRaw).forEach(k => { if (!jcDayGet(d, k)) d.dtxt[k] = dRaw[k]; });
   state.jobcardDraft = d; state.xJcStageUnsure = stU;
   return { unsure, existing:!!ex };
 }
@@ -15597,6 +15710,9 @@ function xCatView(){
   const ownCnt = { factory:sos.filter(so => soOwn(so).has('factory')).length, supply:sos.filter(so => soOwn(so).has('supply')).length };
   let rows = sos.filter(so => (cf === 'all' || X_.soCat[so] === cf) && (!own || soOwn(so).has(own))).map(so => ({ so, h:DPI_BY_SO[so] || { so, customer:(X_.bySo[so][0].o.customer || ''), date:'' }, rs:X_.bySo[so] }));
   if (q) rows = rows.filter(x => (x.so + ' ' + x.h.customer).toLowerCase().includes(q) || x.rs.some(r => (r.o.po + ' ' + r.o.sku + ' ' + r.o.article + ' ' + (r.jc ? r.jc.jobCardNumber : '')).toLowerCase().includes(q)));
+  // 21 Dec (JK): raw material cash the factory asked for on C3 / C4 lines (filter shows the SOs still waiting for it, opened)
+  const cashOn = !!state.xCatCash, cashSo = new Set(rmcOpen().map(x => x.r.o.so));
+  if (cashOn) rows = rows.filter(x => cashSo.has(x.so));
   rows.sort((a, b) => XCAT_ORDER.indexOf(X_.soCat[a.so]) - XCAT_ORDER.indexOf(X_.soCat[b.so]) || (b.h.date || '').localeCompare(a.h.date || ''));
   const open = state.xCatOpen || (state.xCatOpen = new Set());
   const lim = state.xCatLimit || 100, shown = rows.slice(0, lim);
@@ -15610,27 +15726,144 @@ function xCatView(){
         <button class="filter-chip" data-xpo-filter="all" aria-pressed="false">← PO tracker</button>
         ${['factory', 'supply'].map(k => `<button class="filter-chip" data-xcat-own="${k}" aria-pressed="${own === k}">${xMyOwn() === k ? 'Mine · ' : ''}${XCAT_WHO[k]} to act (${ownCnt[k]})</button>`).join('')}
         ${['all'].concat(XCAT_ORDER).map(c => `<button class="filter-chip" data-xcat-f="${c}" aria-pressed="${cf === c}" ${c !== 'all' ? `title="${xe(XCAT_INFO[c].label)}"` : ''}>${c === 'all' ? 'All SOs' : c} (${cnt[c]})</button>`).join('')}
+        ${rmcChip()}
       </div>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:-6px 0 10px;flex-wrap:wrap;"><span class="cell-sub">Open SKU lines: ${XCAT_ORDER.map(c => `${c} ${lineCnt[c]}`).join(' · ')}</span><button class="btn btn-ghost btn-sm" id="xCatCsv">Download lines CSV</button></div>
     <div class="card table-wrap"><table class="grid-table">
       <thead><tr><th></th><th>Sales order / Customer</th><th>SO date</th><th>Category</th><th>Open SKU lines</th><th>Next</th></tr></thead>
       <tbody>${shown.map(({ so, h, rs }) => {
-        const isOpen = open.has(so), per = {}; rs.forEach(r => per[r.c] = (per[r.c] || 0) + 1);
+        const isOpen = open.has(so) || cashOn, per = {}; rs.forEach(r => per[r.c] = (per[r.c] || 0) + 1);
         return `<tr class="clickable" data-xcat-toggle="${xe(so)}"><td class="mono">${isOpen ? '−' : '+'}</td>
           <td><div class="cell-primary">${xe(so)}</div><div class="cell-sub">${xe(h.customer || '')}</div></td><td>${h.date ? fmtDate(h.date) : '—'}</td>
           <td>${xCatPill(X_.soCat[so], XCAT_INFO[X_.soCat[so]].label)} <span class="cell-sub">${xe(XCAT_INFO[X_.soCat[so]].label)}</span></td>
           <td>${XCAT_ORDER.filter(c => per[c]).map(c => `${c} × ${per[c]}`).join(' · ')}</td><td>${[...soOwn(so)].map(k => `<span class="pill neutral"><span class="dot"></span>${XCAT_WHO[k]}</span>`).join(' ') || '<span class="cell-sub">—</span>'}</td></tr>
           ${isOpen ? `<tr><td colspan="6" style="padding:0;"><table class="grid-table" style="background:var(--surface-sunken);">
-            <thead><tr><th style="padding-left:34px;">PO / SKU</th><th>Job card</th><th>RM (except fabric)</th><th>Fabric</th><th>Category</th><th>Next</th></tr></thead>
+            <thead><tr><th style="padding-left:34px;">PO / SKU</th><th>Job card</th><th>RM (except fabric)</th><th>Fabric</th><th>Category</th><th>Next</th><th title="Cash the factory needs to buy raw material for a C3 / C4 line. Not linked to the PO payable.">RM cash for factory</th></tr></thead>
             <tbody>${rs.slice().sort((a, b) => a.o.po.localeCompare(b.o.po) || XCAT_ORDER.indexOf(a.c) - XCAT_ORDER.indexOf(b.c)).map(r => `<tr>
               <td style="padding-left:34px;"><div class="cell-primary"><button class="btn-text" data-open="${xe(r.o.id)}">${xe(r.o.article || r.o.sku)}</button></div><div class="cell-sub mono">${xe(r.o.po)} · ${xe(r.o.sku)} · PO ${X_.poCat[r.o.po] || '—'}</div></td>
               <td>${r.jc ? `<button class="btn-text" data-xcat-jc="${xe(r.jc.id)}">${xe(r.jc.jobCardNumber)}</button>` : '<span class="cell-sub">none</span>'}</td>
               <td>${r.jc ? (r.rm ? `✓ <span class="cell-sub">${xe(r.jc.rmBlocked.by || '')} · ${xRmAsOf(r.jc)}</span>` : `Not confirmed${r.jc.rmRead && r.jc.rmRead.status === 'not_available' ? ` <span class="cell-sub">· card says “${xe(r.jc.rmRead.line)}” ${xRmAsOf(r.jc)}</span>` : ''}`) : '—'}</td>
-              <td>${fabTxt(r)}</td><td>${xCatPill(r.c, xCatReason(r))}</td><td>${xOwnPills(r)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
-      }).join('') || `<tr><td colspan="6"><div class="empty-note">No sales orders match.</div></td></tr>`}</tbody>
+              <td>${fabTxt(r)}</td><td>${xCatPill(r.c, xCatReason(r))}</td><td>${xOwnPills(r)}</td><td style="min-width:230px;">${rmcCell(r)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
+      }).join('') || `<tr><td colspan="6"><div class="empty-note">${cashOn ? 'No raw material cash waiting to be paid.' : 'No sales orders match.'}</div></td></tr>`}</tbody>
     </table></div>
     ${rows.length > lim ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${rows.length}.</span><button class="btn btn-ghost btn-sm" id="xCatMore">Show 100 more</button></div>` : ''}`;
+}
+// ---------------------------------------------------------------- Raw material cash for C3 / C4 lines (JK, 21 Dec 2026)
+// On a C3 or C4 line (raw material not confirmed) the factory can say how much cash it needs to buy the raw material, to
+// speed the order up. Ad hoc: it is NOT linked to the PO payable or Payables & Flushout. Supply ticks it off once the money
+// has gone to the factory. One open request per SKU line; after it is paid the factory can ask again (the paid one stays in
+// the line's log). Store ob_rm_cash: one record per order line id
+//   { so, po, sku, article, amount, note, by, at, paid:{ by, at } | null, log:[{ what, amount, note, by, at }] }
+const RMC_KEY = 'ob_rm_cash';
+const RMC_MAX = 10000000;   // ₹1 crore: anything above is a typing slip
+function rmcAll(){ const v = ls.get(RMC_KEY, {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+function rmcGet(id){ const r = rmcAll()[id]; return r && typeof r === 'object' ? r : null; }
+function rmcPut(id, rec){ const all = rmcAll(); all[id] = rec; ls.set(RMC_KEY, all); }
+const rmcCanAsk = () => ['production', 'admin'].includes(state.role);
+const rmcCanPay = () => ['supply', 'admin'].includes(state.role);
+const rmcEligible = r => !!r && !r.packed && (r.c === 'C3' || r.c === 'C4');
+// requests still to be paid, on lines still open in the readiness index
+function rmcOpen(){
+  const all = rmcAll(), X_ = xCatIndex(), out = [];
+  Object.keys(all).forEach(id => { const c = all[id], r = X_.byLine.get(id); if (c && c.amount > 0 && !c.paid && r && !r.packed) out.push({ id, c, r }); });
+  return out;
+}
+function rmcChip(){
+  const open = rmcOpen(); if (!open.length && !state.xCatCash) return '';
+  const tot = open.reduce((s, x) => s + (+x.c.amount || 0), 0);
+  return `<button class="filter-chip" data-xcat-cash="1" aria-pressed="${!!state.xCatCash}" title="Lines where the factory asked for cash to buy raw material and supply hasn't marked it paid">${state.role === 'supply' ? 'Mine · ' : ''}RM cash to pay (${open.length}${tot ? ' · ' + fmtRupees(tot) : ''})</button>`;
+}
+function rmcCell(r){
+  const id = r.o.id, c = rmcGet(id), edit = state.rmcEdit === id;
+  const ask = rmcCanAsk() && rmcEligible(r);
+  if (edit && ask){
+    const cur = c && c.amount > 0 && !c.paid ? c : null, err = state.rmcErr || '';
+    return `<div class="x-neg-form" style="min-width:220px;">
+      <label class="cell-sub" for="rmcAmt">Cash needed for raw material (₹)</label>
+      <input id="rmcAmt" class="input" type="text" inputmode="numeric" placeholder="e.g. 45000" value="${xe(state.rmcDraftAmt != null ? state.rmcDraftAmt : cur ? cur.amount : '')}">
+      <label class="cell-sub" for="rmcNote">What it is for (optional)</label>
+      <input id="rmcNote" class="input" type="text" maxlength="200" placeholder="e.g. plywood and foam" value="${xe(state.rmcDraftNote != null ? state.rmcDraftNote : cur ? cur.note || '' : '')}">
+      ${err ? `<div class="cell-sub" style="color:var(--critical)">${xe(err)}</div>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-primary btn-sm" data-rmc-save="${xe(id)}">Send to supply</button><button class="btn btn-ghost btn-sm" data-rmc-cancel="1">Cancel</button></div>
+      <div class="cell-sub">Not linked to the PO payable. Supply ticks it off once the money is paid to the factory.</div></div>`;
+  }
+  const who = (n, at) => `${xe(n || '')}${at ? ', ' + fmtDate(String(at).slice(0, 10)) : ''}`;
+  const paidEarlier = c && Array.isArray(c.log) ? Math.max(0, c.log.filter(e => e.what === 'paid').length - c.log.filter(e => e.what === 'paid undone').length) : 0;
+  if (c && c.amount > 0 && !c.paid){
+    return `<div><b>${fmtRupees(+c.amount)}</b> <span class="pill warn"><span class="dot"></span>Not paid yet</span></div>
+      ${c.note ? `<div class="cell-sub">“${xe(c.note)}”</div>` : ''}
+      <div class="cell-sub">Asked by ${who(c.by, c.at)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+        ${rmcCanPay() ? `<button class="btn btn-primary btn-sm" data-rmc-paid="${xe(id)}">Mark paid to factory</button>` : ''}
+        ${ask ? `<button class="btn-text" data-rmc-edit="${xe(id)}">Change</button><button class="btn-text" data-rmc-withdraw="${xe(id)}">${state.rmcArm === 'w' + id ? 'Click again to withdraw' : 'Withdraw'}</button>` : ''}
+      </div>`;
+  }
+  if (c && c.amount > 0 && c.paid){
+    return `<div>✓ <b>${fmtRupees(+c.amount)}</b> paid to factory</div><div class="cell-sub">Marked by ${who(c.paid.by, c.paid.at)} · asked by ${who(c.by, c.at)}</div>
+      ${c.note ? `<div class="cell-sub">“${xe(c.note)}”</div>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+        ${rmcCanPay() ? `<button class="btn-text" data-rmc-unpaid="${xe(id)}">${state.rmcArm === 'u' + id ? 'Click again: not paid after all' : 'Undo paid'}</button>` : ''}
+        ${ask ? `<button class="btn-text" data-rmc-edit="${xe(id)}">Ask for more</button>` : ''}
+      </div>`;
+  }
+  return `${paidEarlier ? `<div class="cell-sub">${paidEarlier} earlier request${paidEarlier === 1 ? '' : 's'} paid</div>` : ''}${ask ? `<button class="btn btn-ghost btn-sm" data-rmc-edit="${xe(id)}">Ask for cash</button>` : '<span class="cell-sub">—</span>'}`;
+}
+function rmcLog(c, what){ c.log = (Array.isArray(c.log) ? c.log : []).concat([{ what, amount:+c.amount || 0, note:c.note || '', by:actingUserName(), at:nowIso() }]); }
+function rmcSave(id){
+  const r = xCatIndex().byLine.get(id); if (!r || !rmcCanAsk() || !rmcEligible(r)) return;
+  const amt = String(state.rmcDraftAmt != null ? state.rmcDraftAmt : '').replace(/[₹,\s]/g, ''), note = String(state.rmcDraftNote || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!/^\d+$/.test(amt) || +amt < 1){ state.rmcErr = 'Type the amount in rupees, numbers only.'; return renderAll(); }
+  if (+amt > RMC_MAX){ state.rmcErr = 'That is more than ₹1 crore. Check the amount.'; return renderAll(); }
+  const prev = rmcGet(id), o = r.o;
+  const c = Object.assign({}, prev || {}, { so:o.so, po:o.po, sku:o.sku, article:o.article || '', amount:+amt, note, by:actingUserName(), at:nowIso(), paid:null });
+  c.log = prev && Array.isArray(prev.log) ? prev.log.slice() : [];
+  rmcLog(c, prev && prev.amount > 0 && !prev.paid ? 'changed' : 'asked');
+  rmcPut(id, c);
+  state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll();
+}
+function rmcSet(id, what){
+  const c = rmcGet(id); if (!c) return;
+  if (what === 'paid' && rmcCanPay() && c.amount > 0 && !c.paid){ c.paid = { by:actingUserName(), at:nowIso() }; rmcLog(c, 'paid'); }
+  else if (what === 'unpaid' && rmcCanPay() && c.paid){ c.paid = null; rmcLog(c, 'paid undone'); }
+  else if (what === 'withdraw' && rmcCanAsk() && c.amount > 0 && !c.paid){ rmcLog(c, 'withdrawn'); c.amount = 0; }
+  else return;
+  rmcPut(id, c); state.rmcArm = null; renderAll();
+}
+// live updates: other people's requests and ticks show within 2 minutes (XLIVE is set up further down this script)
+setTimeout(() => { try { XLIVE[RMC_KEY] = () => {}; } catch(e){ console.error('rm cash live', e); } }, 0);
+extraWiring.push(() => {
+  const ch = document.querySelector('[data-xcat-cash]'); if (ch) ch.addEventListener('click', () => { state.xCatCash = !state.xCatCash; state.xCatLimit = 100; renderAll(); });
+  document.querySelectorAll('[data-rmc-edit]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = b.dataset.rmcEdit; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll();
+    const a = document.getElementById('rmcAmt'); if (a) a.focus(); }));
+  const a = document.getElementById('rmcAmt'); if (a) a.addEventListener('input', () => { state.rmcDraftAmt = a.value; });
+  const n = document.getElementById('rmcNote'); if (n) n.addEventListener('input', () => { state.rmcDraftNote = n.value; });
+  if (a && state.rmcDraftAmt == null) state.rmcDraftAmt = a.value;
+  if (n && state.rmcDraftNote == null) state.rmcDraftNote = n.value;
+  document.querySelectorAll('[data-rmc-save]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); rmcSave(b.dataset.rmcSave); }));
+  document.querySelectorAll('[data-rmc-cancel]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll(); }));
+  document.querySelectorAll('[data-rmc-paid]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); rmcSet(b.dataset.rmcPaid, 'paid'); }));
+  [['data-rmc-unpaid', 'u', 'unpaid'], ['data-rmc-withdraw', 'w', 'withdraw']].forEach(([attr, p, what]) => document.querySelectorAll('[' + attr + ']').forEach(b => b.addEventListener('click', ev => {
+    ev.stopPropagation(); const id = b.getAttribute(attr);
+    if (state.rmcArm !== p + id){ state.rmcArm = p + id; return renderAll(); }
+    rmcSet(id, what); })));
+});
+// to-dos: supply (and admin) pay each open request; the factory hears when it has been paid (kept 7 days)
+{ const _inbRmc = inboxItems;
+  inboxItems = function(){
+    const out = _inbRmc.apply(this, arguments);
+    try {
+      if (!xCatOn()) return out;
+      const nav = so => ({ module:'confirmations', set:() => { state.openOrderId = null; state.xPoFilter = 'xcat'; state.xCatCash = !!rmcOpen().length; state.xCatF = 'all'; state.xCatOwn = ''; state.xCatQ = so; (state.xCatOpen = state.xCatOpen || new Set()).add(so); } });
+      const cust = so => (DPI_BY_SO[so] || {}).customer || '';
+      if (state.role === 'supply' || state.role === 'admin') rmcOpen().forEach(({ id, c }) => out.push({ id:'rmc-' + id + '-' + c.at, kind:'action', area:'Readiness C0–C4',
+        title:`Pay the factory ${fmtRupees(+c.amount)} for raw material: ${c.article || c.sku}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po}${c.note ? ' · “' + c.note + '”' : ''} · asked by ${c.by}`, when:c.at, nav:nav(c.so) }));
+      if (state.role === 'production'){ const all = rmcAll();
+        Object.keys(all).forEach(id => { const c = all[id]; if (!c || !c.paid || !c.amount || xFbDaysAgo(c.paid.at) > 7) return;
+          out.push({ id:'rmcp-' + id + '-' + c.paid.at, kind:'notice', area:'Readiness C0–C4', title:`Supply paid ${fmtRupees(+c.amount)} for raw material: ${c.article || c.sku}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po} · marked by ${c.paid.by}`, when:c.paid.at, nav:nav(c.so) }); }); }
+    } catch(e){ console.error('rm cash to-dos', e); }
+    return out;
+  };
 }
 function xRmBackfillNote(){
   if (!(window.__OB && window.__OB.user && window.__OB.user.role === 'admin')) return '';
@@ -15639,11 +15872,12 @@ function xRmBackfillNote(){
 }
 function xCatCsv(){
   const X_ = xCatIndex(), q = v => `"${xlFix(v).replace(/"/g, '""')}"`;
-  const head = ['SO Number', 'Customer', 'SO Category', 'PO Number', 'PO Category', 'Article Code', 'Article Name', 'Line Category', 'Packed', 'Job Card #', 'RM (except fabric) available & blocked', 'RM confirmed by', 'RM confirmed on', 'RM how', 'RM line on card', 'Fabrics', 'Next', 'Reason'];
+  const head = ['SO Number', 'Customer', 'SO Category', 'PO Number', 'PO Category', 'Article Code', 'Article Name', 'Line Category', 'Packed', 'Job Card #', 'RM (except fabric) available & blocked', 'RM confirmed by', 'RM confirmed on', 'RM how', 'RM line on card', 'Fabrics', 'Next', 'Reason', 'RM cash asked (Rs)', 'RM cash note', 'RM cash asked by', 'RM cash asked on', 'RM cash paid by', 'RM cash paid on'];
   const lines = [head.map(q).join(',')];
   X_.byLine.forEach(r => { const o = r.o, b = r.jc && r.jc.rmBlocked;
     lines.push([o.so, o.customer, X_.soCat[o.so] || '', o.po, X_.poCat[o.po] || '', o.sku, o.article, r.packed ? '' : r.c, r.packed ? 'Yes' : '', r.jc ? r.jc.jobCardNumber : '', r.rm ? 'Yes' : 'No', r.rm ? b.by : '', r.rm && b.at ? b.at.slice(0, 10) : '', r.rm ? b.how : '', r.jc && r.jc.rmRead ? r.jc.rmRead.line : '',
-      r.fab.note || r.fab.items.map(i => i.name + ' (' + i.status.replace('_', ' ') + ')').join('; '), (xCatOwners(r).why || []).join('; '), xCatReason(r)].map(q).join(',')); });
+      r.fab.note || r.fab.items.map(i => i.name + ' (' + i.status.replace('_', ' ') + ')').join('; '), (xCatOwners(r).why || []).join('; '), xCatReason(r)]
+      .concat((c => c && c.amount ? [String(c.amount), c.note || '', c.by || '', String(c.at || '').slice(0, 10), c.paid ? c.paid.by : '', c.paid ? String(c.paid.at).slice(0, 10) : ''] : ['', '', '', '', '', ''])(rmcGet(o.id))).map(q).join(',')); });
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type:'text/csv' }));
   a.download = 'Material readiness C0-C4 ' + todayStr() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
@@ -17164,11 +17398,12 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       .filter(Boolean).map(t => `<span style="color:var(--critical)">${t}</span>`).join(' · ');
     function plRowsTable(rows){
       if (!rows.length) return '<div class="card empty-note" style="padding:16px;">Nothing here.</div>';
-      return `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Start by</th><th>Stage to start</th><th>SKU</th><th>SO / PO</th><th>Ready</th><th>Now at</th><th>Slack</th></tr></thead><tbody>
+      return `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Start by</th><th>Stage to start</th><th>SKU</th><th>Client</th><th>SO / PO</th><th>Ready</th><th>Now at</th><th>Slack</th></tr></thead><tbody>
         ${rows.map(L => `<tr>
           <td style="white-space:nowrap;">${fmtDate(L.nextBy)}</td>
           <td><div class="cell-primary">${xe(PL_STAGES[L.next].label)}</div><div class="cell-sub">${PL_SECTION[L.next]}</div></td>
           <td><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button><div class="cell-sub">${xe(L.group.name)} · ${L.qty} pc</div>${plFlags(L) ? `<div class="cell-sub">${plFlags(L)}</div>` : ''}</td>
+          <td>${plCustHtml(L)}</td>
           <td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}</div></td>
           <td>${xCatPill(L.c)}</td>
           <td class="cell-sub">${L.jc ? (L.reached < 0 ? 'Not started' : xe(PL_STAGES[L.reached].label) + ' reached') + (L.scanAge != null && L.scanAge > 7 ? `<br><span style="color:var(--warn)">scanned ${L.scanAge} d ago</span>` : '') : 'No job card'}</td>
@@ -17179,6 +17414,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     // shared through the phone's share sheet (WhatsApp etc.) where the browser allows sharing files; otherwise it downloads.
     const plF = () => (state.plF = state.plF || { q:'', st:'', c:'' });
     const plCust = L => (DPI_BY_SO[L.o.so] || {}).customer || L.o.customer || '';
+    // 21 Dec (JK): the client's name on every Order Planning list; internal stock orders have none
+    const plCustHtml = L => plCust(L) ? `<span class="cell-primary">${xe(plCust(L))}</span>` : `<span class="cell-sub">${plStock(L.o) ? 'Stock order' : '—'}</span>`;
     function plFilt(rows){
       const f = plF(), q = f.q.trim().toLowerCase();
       return rows.filter(L => (!q || (L.o.po + ' ' + L.o.so + ' ' + plCust(L)).toLowerCase().includes(q))
@@ -17329,6 +17566,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
           ${r.slice(0, 8).map(L => { const sd = since(L);
             return `<button type="button" class="pl-tile ${L.slack != null && L.slack < 0 ? 'pl-tb' : L.jc && (L.scanAge == null || L.scanAge > 7) ? 'pl-ts' : ''}" data-open="${xe(L.o.id)}" title="Open this SKU line">
               <span class="cell-primary">${xe(L.o.article || L.o.sku)}</span> ${xCatPill(L.c)}<br>
+              <span class="cell-sub">${xe(plCust(L) || (plStock(L.o) ? 'Stock order' : ''))}</span><br>
               <span class="cell-sub">SO …${xe(String(L.o.so).slice(-4))}${sd != null ? ' · here ' + sd + ' d' : ''}</span><br>${plSlack(L)}</button>`; }).join('')}
           ${r.length > 8 ? `<div class="cell-sub" style="padding:4px 2px;">+ ${r.length - 8} more</div>` : ''}</div>`; }).join('')}</div></div>
       <div class="pl-legend"><span><i style="background:var(--critical)"></i>Behind its start-by date</span><span><i style="background:var(--warn)"></i>Job card not scanned for 7+ days</span></div>
@@ -17469,10 +17707,11 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         <tbody>${M.slice().reverse().map(m => `<tr class="clickable" data-pl-ach="${m.k}" ${m === sel ? 'style="background:var(--surface-sunken);"' : ''}><td class="cell-primary">${xe(m.label)}${m.k === cur ? ' <span class="cell-sub">(so far)</span>' : ''}</td>
           <td class="num">${m.qty}</td><td class="num">${m.lines}</td><td class="num">${m.skus.size}</td><td class="num">${m.nFull}</td><td class="num">${m.ontime == null ? '—' : m.ontime + '%'}</td>${td(m)}</tr>`).join('')}</tbody></table></div>
       <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${sel.lines} SKU line${sel.lines === 1 ? '' : 's'} completed${sel.nFull ? ', ' + sel.nFull + ' full PO' + (sel.nFull === 1 ? '' : 's') : ''}</div>
-      ${sel.rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Completed</th><th>SKU</th><th>SO / PO</th><th class="num">Pieces</th><th>Factory date</th>${money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : ''}</tr></thead>
+      ${sel.rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Completed</th><th>SKU</th><th>Client</th><th>SO / PO</th><th class="num">Pieces</th><th>Factory date</th>${money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : ''}</tr></thead>
         <tbody>${sel.rows.slice().sort((a, b) => b.done.localeCompare(a.done)).slice(0, 200).map(L => `<tr>
           <td style="white-space:nowrap;">${fmtDate(L.done)}</td>
           <td><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button><div class="cell-sub mono">${xe(L.o.sku)}</div></td>
+          <td>${plCustHtml(L)}</td>
           <td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}${sel.fullPos.includes(L.o.po) ? ' · <b>PO complete</b>' : ''}</div></td>
           <td class="num">${L.qty}</td><td>${L.F ? fmtDate(L.F) + (L.done > L.F ? `<div class="cell-sub" style="color:var(--critical)">${dDiff(L.done, L.F)} d late</div>` : '') : '—'}</td>
           ${money ? `<td class="num">${fmtRupees(Math.round(L.v.cp))}</td><td class="num">${L.v.stock ? '<span class="cell-sub">stock order</span>' : fmtRupees(Math.round(L.v.flush))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
