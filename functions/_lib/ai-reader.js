@@ -88,18 +88,36 @@ const toStr = v => (v === undefined || v === null ? '' : String(v).trim());
 const toBool = v => v === true || v === 'true' || v === 1;
 
 // Day-first handwritten dates -> ISO, only when unambiguous; otherwise '' and the raw text is kept.
-export function parseDateToISO(raw) {
+// 21 Dec 2026 (JK: dates from phone scans not captured properly): also takes spaces around the separators ("13 / 8 / 26"),
+// month names ("13 Aug 26", "13-August-2026"), "1st"/"2nd", digits only ("130826"), and no year at all ("13/8": the year
+// that puts the date nearest to today, IST). Impossible days (31/02) and years more than 2 from today are refused.
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+export function parseDateToISO(raw, today) {
   if (!raw) return '';
-  const s = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/.exec(s);
-  if (!m) return '';
-  let [, d, mo, y] = m;
-  if (Number(mo) > 12 && Number(d) <= 12) [d, mo] = [mo, d];
-  if (y.length === 2) y = '20' + y;
-  if (y.length !== 4) return '';
-  d = d.padStart(2, '0'); mo = mo.padStart(2, '0');
-  return Number(mo) >= 1 && Number(mo) <= 12 && Number(d) >= 1 && Number(d) <= 31 ? `${y}-${mo}-${d}` : '';
+  today = today || istToday();
+  let s = String(raw).trim().toLowerCase();
+  s = s.replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/\s*([\/\-.,])\s*/g, '$1').replace(/\s+/g, ' ');
+  let d, mo, y, m;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) { y = m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = /^(\d{2})(\d{2})(\d{2}|\d{4})?$/.exec(s))) { d = +m[1]; mo = +m[2]; y = m[3]; }
+  else if ((m = /^(\d{1,2})[\/\-. ](\d{1,2})(?:[\/\-. ](\d{2}|\d{4}))?$/.exec(s))) { d = +m[1]; mo = +m[2]; y = m[3]; }
+  else if ((m = /^(\d{1,2})[\/\-. ]?([a-z]{3,9})\.?(?:[\/\-., ](\d{2}|\d{4}))?$/.exec(s))) { d = +m[1]; mo = MONTHS[m[2]] || MONTHS[m[2].slice(0, 3)] || 0; y = m[3]; }
+  else return '';
+  if (mo > 12 && d <= 12) [d, mo] = [mo, d];
+  const ok = yy => {
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return '';
+    const x = new Date(Date.UTC(yy, mo - 1, d));
+    return x.getUTCMonth() === mo - 1 && x.getUTCDate() === d ? x.toISOString().slice(0, 10) : '';
+  };
+  const ty = +today.slice(0, 4), t0 = Date.parse(today + 'T00:00:00Z');
+  let iso = '';
+  if (y === undefined || y === '') {
+    [ty - 1, ty, ty + 1].map(ok).filter(Boolean).forEach(c => {
+      if (!iso || Math.abs(Date.parse(c + 'T00:00:00Z') - t0) < Math.abs(Date.parse(iso + 'T00:00:00Z') - t0)) iso = c;
+    });
+  } else iso = ok(y.length === 2 ? 2000 + +y : +y);
+  return iso && Math.abs(+iso.slice(0, 4) - ty) <= 2 ? iso : '';
 }
 
 export function normalizeExtracted(data) {
