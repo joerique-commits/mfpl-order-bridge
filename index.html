@@ -1144,6 +1144,7 @@ OB.login = async function(email, password){
 OB.logout = async function(){
   try { if (OB.sync) await OB.flush(); } catch(e){}
   try { await api('/api/auth/logout', { body:{} }); } catch(e){}
+  await cacheClear();
   clrTok(); OB.sync = false; location.replace(location.pathname);
 };
 // Admin Uploads > Order Bridge data file: order-bridge-data.json from build_from_folder.py, sent in ~500 KB pieces.
@@ -1362,6 +1363,48 @@ async function getJSONgz(path){
   var t = await getText(path, { cache:'no-store' });
   try { return JSON.parse(t); } catch(e){ return api(path, { cache:'no-store' }); }
 }
+// ---- Copy of the saved work kept in this browser (23 Dec 2026), so opening the page downloads only what changed.
+// It is never trusted by itself: for every piece the page sends the SHA-256 of its copy, and uses the copy only when the
+// server answers that what it holds right now has the same SHA-256 (/api/store/part "same"). Anything else is downloaded.
+// Kept in IndexedDB for one person at a time; removed on sign-out. Any failure here just means a full download.
+var CACHE_DB = 'ob_store_copy';
+function cacheTimed(p, ms, dflt){ return Promise.race([p.catch(function(){ return dflt; }), new Promise(function(r){ setTimeout(function(){ r(dflt); }, ms); })]); }
+function cacheOpen(){ return new Promise(function(res, rej){ var q = indexedDB.open(CACHE_DB, 1);
+  q.onupgradeneeded = function(){ q.result.createObjectStore('b'); }; q.onsuccess = function(){ res(q.result); }; q.onerror = function(){ rej(q.error); }; q.onblocked = function(){ rej(new Error('blocked')); }; }); }
+function cacheDone(tx){ return new Promise(function(res, rej){ tx.oncomplete = function(){ res(true); }; tx.onerror = tx.onabort = function(){ rej(tx.error || new Error('aborted')); }; }); }
+async function sha256Text(t){ return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(t)))); }
+// -> { text:{ <bucket key>: JSON text }, sum:{ <bucket key>: sha256 of that text } }
+function cacheRead(uid){
+  return cacheTimed((async function(){
+    var db = await cacheOpen(), text = {}, sum = {};
+    try {
+      var st = db.transaction('b').objectStore('b'), all = function(q){ return new Promise(function(res, rej){ q.onsuccess = function(){ res(q.result); }; q.onerror = function(){ rej(q.error); }; }); };
+      var got = await Promise.all([all(st.getAllKeys()), all(st.getAll())]), who = got[1][got[0].indexOf('_who')];
+      if (who !== uid) return { text:{}, sum:{} };
+      got[0].forEach(function(k, i){ if (k !== '_who' && typeof got[1][i] === 'string') text[k] = got[1][i]; });
+    } finally { db.close(); }
+    var ks = Object.keys(text), sums = await Promise.all(ks.map(function(k){ return sha256Text(text[k]); }));
+    ks.forEach(function(k, i){ sum[k] = sums[i]; });
+    return { text:text, sum:sum };
+  })(), 4000, { text:{}, sum:{} });
+}
+// put = pieces downloaded just now; keep = every piece that exists (the rest is dropped)
+function cacheWrite(uid, put, keep){
+  return (async function(){
+    var db = await cacheOpen();
+    try {
+      var tx = db.transaction('b', 'readwrite'), st = tx.objectStore('b'), done = cacheDone(tx), q = st.get('_who');
+      q.onsuccess = function(){
+        if (q.result !== uid){ st.clear(); st.put(uid, '_who'); }
+        else { var ks = st.getAllKeys(); ks.onsuccess = function(){ ks.result.forEach(function(k){ if (k !== '_who' && !keep[k]) st.delete(k); }); }; }
+        Object.keys(put).forEach(function(k){ st.put(put[k], k); });
+      };
+      await done;
+    } finally { db.close(); }
+  })().catch(function(e){ console.warn('[Order Bridge] copy of saved work not kept:', e && e.message); return cacheClear(); });
+}
+function cacheClear(){ return cacheTimed((async function(){ var db = await cacheOpen(); try { var tx = db.transaction('b', 'readwrite'), done = cacheDone(tx); tx.objectStore('b').clear(); await done; } finally { db.close(); } })(), 2000, null); }
+
 // Saved work, loaded in pieces (23 Oct): the bucket list first, then up to 25 buckets per request,
 // 7 requests at a time, each retried. One request for everything ran past EdgeOne's 15 s limit (545).
 async function loadStore(onProgress){
@@ -1385,21 +1428,31 @@ async function loadStore(onProgress){
   }
   var groups = [];
   for (var i = 0; i < keys.length; i += 20) groups.push(keys.slice(i, i + 20));
-  var b = {}, next = 0, done = 0;
+  var b = {}, next = 0, done = 0, mineCopy = idx.uid ? await cacheRead(idx.uid) : { text:{}, sum:{} }, fresh = {}, keep = {}, nSame = 0, noCopy = false;
   async function worker(){
     while (next < groups.length){
       var g = groups[next++], got = null, last = null;
       for (var t = 0; t < 4 && !got; t++){
-        try { got = JSON.parse(await getText('/api/store/part', { body:{ keys:g } })); }
+        try {
+          var have = {}; if (!noCopy) g.forEach(function(k){ if (mineCopy.sum[k]) have[k] = mineCopy.sum[k]; });
+          got = JSON.parse(await getText('/api/store/part', { body:{ keys:g, have:have } })); got.b = got.b || {};
+          Object.keys(got.b).forEach(function(k){ fresh[k] = JSON.stringify(got.b[k]); });   // before the app touches it
+          if ((got.same || []).some(function(k){ return !have[k]; })){ noCopy = true; got = null; throw new Error('unexpected reply'); }   // never expected: ask again for everything
+          (got.same || []).forEach(function(k){ got.b[k] = JSON.parse(mineCopy.text[k]); nSame++; });
+        }
         catch(e){ last = e; if (e.status && e.status < 500) throw e; await new Promise(function(r){ setTimeout(r, 1000 * (t + 1)); }); }
       }
       if (!got) throw last || new Error('Could not load saved work');
-      Object.assign(b, got.b || {});
+      Object.assign(b, got.b);
+      Object.keys(got.b).forEach(function(k){ keep[k] = 1; });
       done++; if (onProgress) onProgress(done, groups.length);
     }
   }
   var ws = []; for (var w = 0; w < Math.min(7, groups.length || 1); w++) ws.push(worker());
   await Promise.all(ws);
+  var inOrder = {}; keys.forEach(function(k){ if (b[k]) inOrder[k] = b[k]; }); b = inOrder;   // same order every time, whichever piece arrived first
+  OB.storeCopy = { pieces:Object.keys(b).length, unchanged:nSame };
+  if (idx.uid) cacheWrite(idx.uid, fresh, keep);   // in the background
   return { b:b, u:idx.u || {}, linkKey:idx.linkKey || '', serverTime:idx.serverTime };
 }
 async function loadData(meta){
