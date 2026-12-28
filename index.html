@@ -801,7 +801,7 @@ function mdel(k){ delete MEM[k]; }
 function purgeCached(){ try { for (var i = LS.length - 1; i >= 0; i--){ var key = LS.key(i); if (key && cfgFor(key)) rawRemove.call(LS, key); } } catch(e){} }
 function djb2(s){ var h = 5381; s = String(s); for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h; }
 
-var base = {}, userBase = {}, pending = {}, pendingUser = {}, blocked = {}, sessionKeys = {}, mineAt = {};
+var base = {}, userBase = {}, pending = {}, pendingUser = {}, blocked = {}, blockedIds = {}, sessionKeys = {}, mineAt = {};
 var timer = null, inflight = null, failCount = 0, conflictCount = 0, heldCount = 0, heldStores = {};
 // Safety stop (24 Nov 2026): one save may remove at most DEL_MAX records from a shared store. More than that is held back
 // (not sent), reported to the server's deletion log and shown in the bar — a page working from an outdated copy must never
@@ -924,6 +924,8 @@ function note(k, v){
   schedule();
 }
 function schedule(ms){ if (timer) return; timer = setTimeout(function(){ timer = null; flush(); }, ms == null ? 400 : ms); }
+// Is this record safely on the server? 'saved' | 'saving' | 'retry' (no connection) | 'blocked' (someone else changed it) | 'signedout'
+OB.saveState = function(store, id){ return blockedIds[store + '|' + id] ? 'blocked' : OB.signedOut ? 'signedout' : !hasPending() ? 'saved' : failCount ? 'retry' : 'saving'; };
 function hasPending(){ return !!(timer || inflight || Object.keys(pending).length || Object.keys(pendingUser).length); }
 
 function flush(){
@@ -966,7 +968,7 @@ function flush(){
           if (o.cur && ch.v !== null && sameIgnoringTimes(o.cur.v, ch.v)){ b[o.k] = { ver:o.cur.ver, bk:o.bk, j:ch._j }; return; }   // same change (e.g. the automatic 20-day factory date)
           if (cfg.merge && o.cur && ch.v && typeof ch.v === 'object' && (ch.tries || 0) < 3){       // follow lists: keep both sides
             changes.push({ s:ch.s, bk:ch.bk, k:ch.k, v:Object.assign({}, o.cur.v, ch.v), ver:o.cur.ver, c:ch.c, _j:ch._j, tries:(ch.tries || 0) + 1 }); return; }
-          blocked[o.s + '|' + o.k] = 1; conflictCount++; console.warn('[Order Bridge] not saved, changed by someone else:', o.s, o.k, o.cur);
+          blocked[o.s + '|' + o.k] = 1; if (ch.v && ch.v.id != null) blockedIds[o.s + '|' + ch.v.id] = 1; conflictCount++; console.warn('[Order Bridge] not saved, changed by someone else:', o.s, o.k, o.cur);
         });
         if (i === 0) user.forEach(function(u){ userBase[u.s] = u.v === null ? undefined : JSON.stringify(u.v); });
       }
@@ -1076,8 +1078,10 @@ function bar(){
   if (b) b.onclick = function(){ if (OB.mode === 'public'){ OB.publicErr = ''; bar(); publicSubmit(); } else if (OB.signedOut){ clrTok(); location.replace(location.pathname); } else location.reload(); };
 }
 
-window.addEventListener('beforeunload', function(e){ if (OB.sync && OB.mode === 'app' && hasPending() && !OB.signedOut){ OB.flush(); e.preventDefault(); e.returnValue = ''; } });
-document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'hidden' && OB.sync && OB.mode === 'app') OB.flush(); });
+// Text typed on an open PO request that the app hasn't handed over yet (24 Dec 2026, see saveTyped)
+function typed(closing){ try { if (OB.sync && OB.mode === 'app' && window.__obSaveTyped) window.__obSaveTyped(closing); } catch(e){ console.error('[Order Bridge] typed text', e); } }
+window.addEventListener('beforeunload', function(e){ typed(true); if (OB.sync && OB.mode === 'app' && hasPending() && !OB.signedOut){ OB.flush(); e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'hidden' && OB.sync && OB.mode === 'app'){ typed(false); OB.flush(); } });
 
 // localStorage hooks. Public mode keeps managed keys in memory only (a customer gets nothing else).
 // Shared stores (and the per-person values) are kept in memory in both modes (MEM above); everything else is real localStorage.
@@ -1142,6 +1146,7 @@ OB.login = async function(email, password){
   return start(res.user);
 };
 OB.logout = async function(){
+  typed(false);
   try { if (OB.sync) await OB.flush(); } catch(e){}
   try { await api('/api/auth/logout', { body:{} }); } catch(e){}
   await cacheClear();
@@ -9783,11 +9788,37 @@ function srcSave(){
   ORDERS.forEach(o => { if (o.appNative || !(o.id in PRISTINE)) return; if (opsJson(o) === PRISTINE[o.id]) return;
     const d = {}; OPS_FIELDS.forEach(k => { if (o[k] !== undefined && !emptyOps(o[k])) d[k] = o[k]; }); ops[o.id] = d; });
   const so = JSON.stringify(ops); if (so !== SRC_LAST.ops){ srcSet(SRC.OPS, ops); SRC_LAST.ops = so; }
-  const reqs = REQ_ARCHIVE.concat(ORDERS.filter(o => o.appNative)); const sr = JSON.stringify(reqs); if (sr !== SRC_LAST.req){ srcSet(SRC.REQ, reqs); SRC_LAST.req = sr; }
+  const reqs = REQ_ARCHIVE.concat(ORDERS.filter(o => o.appNative)); const sr = JSON.stringify(reqs); if (sr !== SRC_LAST.req){ srcSet(SRC.REQ, reqs); if (SRC_LAST.req && state.openOrderId) DRAFT.dirty[state.openOrderId] = 1; SRC_LAST.req = sr; }
   const pd = JSON.stringify(PO_DL); if (pd !== SRC_LAST.podl){ srcSet('ob_po_dl', PO_DL); SRC_LAST.podl = pd; }
 }
 let SRCQ = null;
-const _raSrc = renderAll; renderAll = function(){ SRCQ = null; const r = _raSrc.apply(this, arguments); try { srcSave(); } catch(e){} return r; };
+const _raSrc = renderAll; renderAll = function(){ SRCQ = null; const r = _raSrc.apply(this, arguments); try { srcSave(); } catch(e){} clearTimeout(TYPED.timer); TYPED = { timer:null, unlogged:false }; draftState(); return r; };
+// Text typed on an open PO request (24 Dec 2026). The boxes skip renderAll so the cursor stays put, but saving hung on
+// renderAll, so text typed last was lost if the tab was closed without another click. It is now saved once typing pauses,
+// and when the tab is hidden or closed or the person signs out. The activity log still gets one entry, at the next redraw.
+const TYPED_MS = 4000;
+let TYPED = { timer:null, unlogged:false };
+function saveTyped(){ clearTimeout(TYPED.timer); TYPED.timer = null; try { srcSave(); } catch(e){ console.error('save typed text', e); } draftState(); }
+document.addEventListener('input', () => { if (state.module !== 'confirmations' || !state.openOrderId) return;
+  clearTimeout(TYPED.timer); TYPED.timer = setTimeout(saveTyped, TYPED_MS); TYPED.unlogged = true; draftState(); });
+// closing: only what isn't saved yet, so the browser's "Leave site?" question doesn't come up for nothing
+window.__obSaveTyped = closing => { if (closing ? !TYPED.timer : !TYPED.unlogged) return;
+  try { actScan(false); } catch(e){ console.error('activity scan', e); } TYPED.unlogged = false; saveTyped(); };
+// The line beside the draft's buttons. It says "saved" only after the server has answered.
+const DRAFT = { dirty:{}, at:{}, timer:null };
+function draftState(){
+  clearTimeout(DRAFT.timer); const id = state.openOrderId, el = document.getElementById('xDraftState'); if (!id || !el) return;
+  const s = window.__OB && window.__OB.saveState ? window.__OB.saveState(SRC.REQ, id) : 'saved', bad = s === 'blocked' || s === 'signedout' || s === 'retry';
+  if (s === 'saved' && !TYPED.timer && DRAFT.dirty[id]){ delete DRAFT.dirty[id]; DRAFT.at[id] = new Date(); }
+  el.textContent = s === 'blocked' ? 'Not saved: someone else changed this draft while you had it open. Copy what you typed, then reload the page.'
+    : s === 'signedout' ? 'Not saved: you have been signed out. Copy what you typed, then sign in again.' : s === 'retry' ? 'Not saved yet: no connection to the server. Keep this page open, it keeps trying.'
+    : TYPED.timer ? 'Not saved yet…' : s === 'saving' ? 'Saving…'
+    : (DRAFT.at[id] ? 'Draft saved at ' + DRAFT.at[id].toLocaleTimeString('en-IN', { hour:'numeric', minute:'2-digit' }) + '. ' : '') + 'Drafts save automatically.';
+  el.style.color = bad ? 'var(--critical)' : '';
+  if (s === 'saving' || s === 'retry') DRAFT.timer = setTimeout(draftState, 400);
+}
+extraWiring.push(() => { const b = document.getElementById('xSaveDraft'); if (!b) return;
+  b.addEventListener('click', () => { DRAFT.dirty[state.openOrderId] = 1; saveTyped(); if (window.__OB && window.__OB.flush) window.__OB.flush().then(draftState, draftState); }); });
 // soLineState counts unlinked requests only (linked ones are already inside the PO coverage from PO Summary)
 // ---- supply's Unmatched queue: everything that needs a person to tie an SO SKU to a PO line (SOs from the go-live date)
 const inScopeSo = so => { const h = DPI_BY_SO[so]; return !!h && !h.cancelled && !h.ic && (h.date || '') >= riskGoLive(); };
@@ -9873,7 +9904,7 @@ renderOrderDetail = function(orderId){
     if (o.lifecycle === 'draft'){
       const ready = detailComplete(o);
       box.innerHTML = `<div class="part-po-note" id="poReadyNote" style="background:var(--neutral-tint);color:var(--ink-soft);">${ready ? 'All required details are filled in.' : furn ? 'Fill in the committed date, fabric, finish and design related instructions before this can be sent.' : 'Choose the committed date before this can be sent.'}</div>
-        ${canSales ? `<button class="btn btn-primary" id="submitPoDetail" ${ready ? '' : 'disabled'} style="margin-top:10px;">Send to supply for PO</button> <button class="btn btn-ghost" id="xDiscardDraft" style="margin-top:10px;">${state.xDiscardArm === o.id ? 'Click again to discard' : 'Discard draft'}</button>` : ''}`;
+        ${canSales ? `<button class="btn btn-primary" id="submitPoDetail" ${ready ? '' : 'disabled'} style="margin-top:10px;">Send to supply for PO</button> <button class="btn btn-ghost" id="xSaveDraft" style="margin-top:10px;">Save draft</button> <button class="btn btn-ghost" id="xDiscardDraft" style="margin-top:10px;">${state.xDiscardArm === o.id ? 'Click again to discard' : 'Discard draft'}</button><div class="cell-sub" id="xDraftState" role="status" style="margin-top:8px;"></div>` : ''}`;
     } else if (o.lifecycle === 'submitted'){
       box.innerHTML = `<div class="part-po-note" style="background:var(--warn-tint);color:var(--warn);">Sent by ${xe(o.submittedBy || '')} on ${fmtDT(o.submittedAt)} — supply raises it in the ERP and marks it raised here. The PO number, date and supplier then come from PO Summary on the next data refresh.</div>
         ${canSup ? `<button class="btn btn-primary" data-xpo-raised="${o.id}" style="margin-top:10px;">Mark PO raised in ERP</button>` : ''}`;
