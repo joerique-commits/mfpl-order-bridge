@@ -99,12 +99,21 @@ export async function loadIndexRaw(kv, uid, noList) {
   return { keys, act, uRaw: '{' + uparts.join(',') + '}' };
 }
 export const PART_MAX = 25;
-export async function loadPartRaw(kv, keys) {
+// have (23 Dec 2026): { <bucket key>: SHA-256 of the copy the browser kept }. A bucket whose stored text still has that
+// SHA-256 is only named in "same" instead of being sent (and gzipped) again: gzipping unchanged buckets was most of the
+// site's EdgeOne processor time. The check is always against what KV holds now, so an outdated copy is never confirmed.
+async function textSum(text) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d), x => x.toString(16).padStart(2, '0')).join('');
+}
+export async function loadPartRaw(kv, keys, have) {
   const ok = (Array.isArray(keys) ? keys : []).filter(k => typeof k === 'string' && /^b_[A-Za-z0-9_]{1,150}$/.test(k)).slice(0, PART_MAX);
   const vals = await getTextMany(kv, ok);
-  const parts = [];
-  ok.forEach((k, i) => { if (vals[i]) parts.push(JSON.stringify(k) + ':' + vals[i]); });
-  return '{"b":{' + parts.join(',') + '}}';
+  const known = have && typeof have === 'object' ? have : {};
+  const sums = await Promise.all(ok.map((k, i) => (vals[i] && typeof known[k] === 'string' ? textSum(vals[i]).catch(() => null) : null)));
+  const parts = [], same = [];
+  ok.forEach((k, i) => { if (!vals[i]) return; if (sums[i] && sums[i] === known[k]) same.push(k); else parts.push(JSON.stringify(k) + ':' + vals[i]); });
+  return '{"b":{' + parts.join(',') + '}' + (same.length ? ',"same":' + JSON.stringify(same) : '') + '}';
 }
 
 // changes: [{ s, bk, k, v (null = delete), ver, c }]
@@ -253,8 +262,10 @@ export async function linkToken(linkKey, kind, id) {
 
 // Optional gzip for big responses: the page asks with ?gz=1 and falls back to a plain request if
 // anything about the compressed reply fails. Plain response when CompressionStream is missing.
+// Small replies go out plain (23 Dec 2026): gzipping them costs more processor time than the download saves.
+const GZ_MIN = 64 * 1024;
 export function maybeGzip(request, text, headers) {
-  const want = new URL(request.url).searchParams.get('gz') === '1';
+  const want = text.length >= GZ_MIN && new URL(request.url).searchParams.get('gz') === '1';
   if (want && typeof CompressionStream === 'function') {
     try {
       const body = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
