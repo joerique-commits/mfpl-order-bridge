@@ -12188,8 +12188,11 @@ const dispatchCollectible = d => { const h = DPI_BY_SO[d.so]; if (!h || !h.value
 // the latest closed factory date across every factory line on the SO; any factory line still open blanks the whole SO. An SO with
 // no factory lines at all (e.g. furnishings-only) also comes back blank — there is nothing here for "the factory" to confirm.
 const soCompletion = so => { const fl = confirmedLines(so).filter(factoryLine); return fl.length && fl.every(effF) ? fl.map(effF).sort().pop() : null; };
+// Flush out amount (JK, 28 Dec): what the client still has to pay on the SO = Total PI Value - Total Collection, incl. GST. Every screen uses these two.
+const flushDue = h => h ? Math.max(0, (h.total || 0) - (h.collected || 0)) : 0;
+const flushDueEx = h => h ? Math.max(0, (h.value || 0) - (h.collectedExTax || 0)) : 0;   // the same before GST, only for netting against vendor payables
 const pfKey = () => state.module === 'flushout' ? 'xFl' : 'xPf';
-const pf = () => (state[pfKey()] = state[pfKey()] || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim2:10, lim3:10, lim4:10 });
+const pf = () => (state[pfKey()] = state[pfKey()] || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim0:10, lim2:10, lim3:10, lim4:10 });
 const inRange = (d, f) => (!f.from || (d && d >= f.from)) && (!f.to || (d && d <= f.to));
 const rupees = n => fmtRupees(Math.round(n || 0));
 // One shared computation for the render and for CSV export, so a download always matches what the filters (global + per-table search) describe —
@@ -12209,8 +12212,8 @@ function pfCompute(){
   const vendorsShown = vendors.filter(v => !f.vq1.trim() || v.name.toLowerCase().includes(f.vq1.trim().toLowerCase()));
   const sos = SELECTABLE.filter(h => (!f.site || h.city === f.site) && inRange(h.date, f) && (!q || (h.so + ' ' + h.customer).toLowerCase().includes(q) || (LINES_BY_SO[h.so] || []).some(o => (o.po + ' ' + (o.supplier || '')).toLowerCase().includes(q))))
     .map(h => ({ h, st: poStatusOf(h) }));
-  const pending = sos.filter(x => x.st.key !== 'full').map(x => { const raised = raisedCost(x.h.so); return { ...x, raised, est: x.st.key === 'nopo' ? x.h.cost : Math.max(0, x.h.cost - raised), bal: Math.max(0, (x.h.total || 0) - (x.h.collected || 0)) }; }).sort((a,b) => b.est - a.est);
-  const full = sos.filter(x => x.st.key === 'full').map(x => ({ ...x, bal: Math.max(0, (x.h.total || 0) - (x.h.collected || 0)), completion: soCompletion(x.h.so) })).filter(x => !f.balOnly || x.bal > 0).sort((a,b) => b.bal - a.bal);
+  const pending = sos.filter(x => x.st.key !== 'full').map(x => { const raised = raisedCost(x.h.so); return { ...x, raised, est: x.st.key === 'nopo' ? x.h.cost : Math.max(0, x.h.cost - raised), bal: flushDue(x.h) }; }).sort((a,b) => b.est - a.est);
+  const full = sos.filter(x => x.st.key === 'full').map(x => ({ ...x, bal: flushDue(x.h), completion: soCompletion(x.h.so) })).filter(x => !f.balOnly || x.bal > 0).sort((a,b) => b.bal - a.bal);
   const flushout = full.filter(x => x.completion).map(x => ({ ...x, payable: soPayable(x.h.so) })).sort((a,b) => a.completion.localeCompare(b.completion));
   const pendingShown = pending.filter(x => !f.q2.trim() || (x.h.so + ' ' + x.h.customer).toLowerCase().includes(f.q2.trim().toLowerCase()));
   const fullShown = full.filter(x => !f.q3.trim() || (x.h.so + ' ' + x.h.customer).toLowerCase().includes(f.q3.trim().toLowerCase()));
@@ -12218,41 +12221,62 @@ function pfCompute(){
   const collectedShare = SELECTABLE.length ? Math.round(100 * SELECTABLE.filter(h => h.collected > 0).length / SELECTABLE.length) : 0;
   return { f, poRows, vendors, vendorsShown, sos, pending, pendingShown, full, fullShown, flushout, flushoutShown, collectedShare };
 }
+// Payments due (JK, 28 Dec): the money-out items of Projection Analysis that are overdue or due by Sunday, as a working list.
+function pfDue(){
+  const f = pf(), C = xProjCompute(), q = f.q.trim().toLowerCase(), sun = addD(xpMonday(C.today), 6), out = C.items.filter(x => x.dir < 0);
+  const mine = out.filter(x => (f.internal || !INTERNAL_VENDORS.has((PO_INDEX[x.po] || {}).code)) && (!f.vendor || x.vendor === f.vendor) && (!f.site || (DPI_BY_SO[x.so] || {}).city === f.site) && inRange(x.poDate, f)
+    && (!q || (x.po + ' ' + x.vendor + ' ' + x.so + ' ' + ((DPI_BY_SO[x.so] || {}).customer || '')).toLowerCase().includes(q)));
+  const rows = mine.filter(x => x.date && (x.overdue || x.date <= sun)).sort((a, b) => (a.was || a.date).localeCompare(b.was || b.date) || b.amount - a.amount);
+  return { rows, sun, today:C.today, late:rows.filter(x => x.overdue), week:rows.filter(x => !x.overdue), noDate:mine.filter(x => !x.date) };
+}
+function pfDueHtml(){
+  const f = pf(), D = pfDue(), lim = f.lim0 || 10, tot = a => rupees(a.reduce((s, x) => s + x.amount, 0));
+  return `
+    <div class="group-label">1 · Payments due <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— overdue, and due by Sunday ${fmtDate(D.sun)}</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Overdue: <b>${tot(D.late)}</b> (${D.late.length}) · Due this week: <b>${tot(D.week)}</b> (${D.week.length}) · Waiting for a factory date before a due date can be set: ${tot(D.noDate)} (${D.noDate.length}). Before GST. Covers fabric and MFPL POs on open client orders, dated after ${fmtDate(PAYABLES_CUTOFF)}. Other vendors, and balances from before that date, have no due-date rule yet, so they are only in table 2. MFPL payments are counted against its oldest POs first.</div>
+    <div class="toolbar" style="margin-bottom:8px;justify-content:flex-end;"><button class="btn btn-ghost btn-sm" id="x_pf_csv0">Download CSV</button></div>
+    <div class="card table-wrap"><table class="grid-table">
+      <thead><tr><th>Due</th><th>Vendor</th><th>PO</th><th>SO / customer</th><th class="num">PO value</th><th class="num">Paid</th><th class="num">Amount due</th><th>Why this date</th></tr></thead>
+      <tbody>${D.rows.slice(0, lim).map(x => `<tr class="clickable" data-xpf-so="${xe(x.so)}"><td>${fmtDate(x.was || x.date)}${x.overdue ? `<div><span class="pill critical"><span class="dot"></span>${daysBetween(x.was, D.today)} days late</span></div>` : ''}</td><td><div class="cell-primary">${xe(x.vendor)}</div><div class="cell-sub">${XP_KIND[x.kind]}</div></td><td class="mono">${xe(x.po)}</td><td><div class="cell-primary">${xe(x.so)}</div><div class="cell-sub">${xe((DPI_BY_SO[x.so] || {}).customer || '')}</div></td><td class="num">${rupees(x.poValue)}</td><td class="num">${rupees(x.paid)}</td><td class="num"><strong>${rupees(x.amount)}</strong></td><td class="cell-sub">${xe(x.basis)}</td></tr>`).join('') || '<tr><td colspan="8"><div class="empty-note">Nothing overdue or due this week for these filters.</div></td></tr>'}</tbody>
+    </table></div>${D.rows.length > lim ? `<div style="margin:8px 0 0;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${D.rows.length}.</span><button class="btn btn-ghost btn-sm" data-xpf-more="lim0">Show 10 more</button></div>` : ''}`;
+}
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 function pfRender(part){   // part: 'payables' | 'flushout'
   const out = part === 'flushout';
   const { f, poRows, vendors, vendorsShown, sos, pending, pendingShown, full, fullShown, flushoutShown, collectedShare } = pfCompute();
   const sites = [...new Set(X.dpi.map(h => h.city).filter(Boolean))].sort();
-  const show = k => (out ? k === 't3' || k === 't4' : k === 't1' || k === 't2') && (f.view === 'all' || f.view === k);
+  const show = k => (out ? k === 't3' || k === 't4' : k === 't0' || k === 't1' || k === 't2') && (f.view === 'all' || f.view === k);
   const sum = (a, k) => a.reduce((s, x) => s + (typeof k === 'function' ? k(x) : x[k] || 0), 0);
   const more = (n, lim, id) => n > lim ? `<div style="margin:8px 0 0;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${n}.</span><button class="btn btn-ghost btn-sm" data-xpf-more="${id}">Show 10 more</button></div>` : '';
   // ---- six value boxes, in the requested sequence, all six narrowed by the filters above (including the date range)
   const payableOpen = sum(vendors,'balance');
   const costToRaise = sum(pending,'est');
-  const receivableOpen = sum(sos, x => Math.max(0, (x.h.total||0) - (x.h.collected||0)));
+  const receivableOpen = sum(sos, x => flushDue(x.h));
   const collectedRange = sum(sos, x => x.h.collectedExTax || 0);
   const alloc = allocBreakdown(f), canPay = canViewSection('payables', state.role);
   const paidInRange = RAW_PAYMENTS.filter(p => inRange(p.date, f) && (f.internal || !INTERNAL_VENDORS.has(p.supplierCode)) && (!f.vendor || p.supplier === f.vendor) && (!f.site || p.site === f.site)).reduce((s,p) => s + p.beforeTax, 0);
   const paidInRangeCount = RAW_PAYMENTS.filter(p => inRange(p.date, f) && (f.internal || !INTERNAL_VENDORS.has(p.supplierCode)) && (!f.vendor || p.supplier === f.vendor) && (!f.site || p.site === f.site)).length;
   return `
-    <div class="preview-banner dashed">${icon('coin')} <div>${out ? '<strong>Which orders can go out next, and what customers still owe on them.</strong> Use the filters to narrow the boxes and both tables at once. Receivable and balance figures include GST; Total collected is before GST.' : '<strong>What we owe vendors, and what still has to be bought.</strong> Use the filters to narrow the boxes and tables. Amounts are before GST unless marked.'}</div></div>
+    <div class="preview-banner dashed">${icon('coin')} <div>${out ? '<strong>Which orders can go out next, and what customers still owe on them.</strong> Use the filters to narrow the boxes and both tables at once. The flush out amount is what the client still has to pay on an order, including GST. Order value and Total collected are before GST.' : '<strong>What we owe vendors, and what still has to be bought.</strong> Use the filters to narrow the boxes and tables. Amounts are before GST unless marked.'}</div></div>
     <div class="card" style="padding:14px 16px;margin-bottom:16px;">
       <div style="display:grid;grid-template-columns:minmax(220px,2fr) repeat(${out ? 3 : 4}, minmax(130px,1fr));gap:10px;align-items:end;">
         <div class="field"><label>Search</label><input id="x_pf_q" placeholder="SO, PO, customer or vendor" value="${xe(f.q)}"></div>
         <div class="field"><label>Site</label><select id="x_pf_site"><option value="">All sites</option>${sites.map(s => `<option ${f.site===s?'selected':''}>${s}</option>`).join('')}</select></div>
-        ${out ? '' : `<div class="field"><label>Vendor <span class="opt">(table 1)</span></label><select id="x_pf_vendor"><option value="">All vendors</option>${[...new Set(Object.values(PO_INDEX).map(p => p.supplier))].sort().map(v => `<option ${f.vendor===v?'selected':''}>${xe(v)}</option>`).join('')}</select></div>`}
+        ${out ? '' : `<div class="field"><label>Vendor <span class="opt">(tables 1 and 2)</span></label><select id="x_pf_vendor"><option value="">All vendors</option>${[...new Set(Object.values(PO_INDEX).map(p => p.supplier))].sort().map(v => `<option ${f.vendor===v?'selected':''}>${xe(v)}</option>`).join('')}</select></div>`}
         <div class="field"><label>From <span class="opt">(${out ? 'SO date' : 'PO / SO date'})</span></label><input id="x_pf_from" type="date" value="${f.from}"></div>
         <div class="field"><label>To</label><input id="x_pf_to" type="date" value="${f.to}"></div>
       </div>
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px;">
-        <div class="filter-row">${(out ? [['all','Both tables'],['t4','Confirmed factory date'],['t3','All fully raised']] : [['all','Both tables'],['t1','Vendor payables'],['t2','POs pending'],['alloc','Allocations']]).map(([k,l]) => `<button class="filter-chip" data-xpf-view="${k}" aria-pressed="${f.view===k}">${l}</button>`).join('')}</div>
+        <div class="filter-row">${(out ? [['all','Both tables'],['t4','Confirmed factory date'],['t3','All fully raised']] : [['all','All tables'],['t0','Payments due'],['t1','Vendor payables'],['t2','POs pending'],['alloc','Allocations']]).map(([k,l]) => `<button class="filter-chip" data-xpf-view="${k}" aria-pressed="${f.view===k}">${l}</button>`).join('')}</div>
         ${out ? `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_bal" ${f.balOnly?'checked':''} style="width:auto;margin:0;"> Balance &gt; 0 only</label>`
           : `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_internal" ${f.internal?'checked':''} style="width:auto;margin:0;"> Include MFPL / IDC Factory POs</label>`}
         <button class="btn-text" id="x_pf_reset">Reset filters</button>
       </div>
       <div class="cell-sub" style="margin-top:8px;">${out ? 'The site, search and date filters apply to every box and table on this page.' : 'Site, search and dates pick which POs and vendors are listed. A vendor\'s payable balance is always its whole balance, because the opening balance isn\'t split by site or date.'}</div>
     </div>
-    ${out ? `<div class="stat-grid cols3" style="margin-bottom:16px;">
-      <div class="card stat-tile accent clickable-tile" data-xpf-view="all"><div class="label">Receivable from open sales orders</div><div class="value">${rupees(receivableOpen)}</div><div class="sub">${sos.length} open SO(s) — full, part and no-PO together</div></div>
+    ${out ? `<div class="stat-grid" style="margin-bottom:16px;">
+      <div class="card stat-tile"><div class="label">Order value before GST</div><div class="value">${rupees(sum(sos, x => x.h.value || 0))}</div><div class="sub">${sos.length} open SO(s)</div></div>
+      <div class="card stat-tile accent clickable-tile" data-xpf-view="all"><div class="label">Flush out amount</div><div class="value">${rupees(receivableOpen)}</div><div class="sub">still to be collected on those SOs, incl. GST</div></div>
       <div class="card stat-tile flag ${canPay ? 'clickable-tile' : ''}" ${canPay ? 'id="x_pf_topay"' : ''}><div class="label">Of which waiting on POs</div><div class="value">${rupees(sum(pending,'bal'))}</div><div class="sub">${pending.length} SO(s) with POs still to be raised, so not in the tables below${canPay ? ' · open them in Payables Management' : ''}</div></div>
       <div class="card stat-tile clickable-tile" data-xpf-view="t3"><div class="label">Total collected</div><div class="value">${rupees(collectedRange)}</div><div class="sub">for the date range above · Total Collection Wout Tax, from Daily PI Revenue, dated by SO date — not a true collection date yet</div></div>
     </div>` : `
@@ -12275,8 +12299,9 @@ function pfRender(part){   // part: 'payables' | 'flushout'
         <tr><td><strong>Total allocated</strong></td><td class="num"><strong>${rupees(alloc.total)}</strong></td></tr>
       </tbody>
     </table></div>` : ''}
+    ${show('t0') ? pfDueHtml() : ''}
     ${show('t1') ? `
-    <div class="group-label">1 · Payable by vendor <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand a vendor for its POs; scroll for more</span></div>
+    <div class="group-label" style="margin-top:22px;">2 · Payable by vendor <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand a vendor for its POs; scroll for more</span></div>
     <div class="cell-sub" style="margin:-4px 0 8px;">PO value = the cost-price total on each PO line in PO Summary, all-time (pre-GST). Opening balance = InvoicedOS closing taxable balance as of 31 Aug 2026 (vendor-level only — not split by PO). Paid / this PO's balance below only cover POs dated after 31 Aug 2026; an earlier PO is rolled into the opening balance and isn't itemised.${ORPHAN_PAYMENT_ROWS ? ` ${ORPHAN_PAYMENT_ROWS} payment row(s) reference a PO not in this PO Summary extract — still counted at the vendor level by supplier name, not shown in any PO's own row.` : ''}</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_vq1" placeholder="Search by vendor name" value="${xe(f.vq1)}"></div>
@@ -12294,14 +12319,14 @@ function pfRender(part){   // part: 'payables' | 'flushout'
         </table></div></td></tr>` : ''}`; }).join('') || `<tr><td colspan="8"><div class="empty-note">No vendors match these filters.</div></td></tr>`}</tbody>
     </table></div>` : ''}
     ${show('t2') ? `
-    <div class="group-label" style="margin-top:22px;">2 · SOs with POs still to be raised <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— full or part</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">Expected cost = PI Cost from Daily PI Revenue. For part-raised SOs the estimate is expected cost minus the cost of POs already raised; inter-company PO prices can make this read low, so treat it as a guide. Balance collectible is Total PI Value minus Total Collection (incl. GST), the same as in Flush Out Tracker.</div>
+    <div class="group-label" style="margin-top:22px;">3 · SOs with POs still to be raised <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— full or part</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Expected cost = PI Cost from Daily PI Revenue. For part-raised SOs the estimate is expected cost minus the cost of POs already raised; inter-company PO prices can make this read low, so treat it as a guide. Flush out amount is what the client still has to pay (incl. GST), the same as in Flush Out Tracker.</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_q2" placeholder="Search by client or SO number" value="${xe(f.q2)}"></div>
       <button class="btn btn-ghost btn-sm" id="x_pf_csv2">Download CSV</button>
     </div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Status</th><th class="num">Order value</th><th class="num">Expected cost</th><th class="num">PO cost raised</th><th class="num">Est. still to raise</th><th class="num">Balance collectible</th></tr></thead>
+      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Status</th><th class="num">Order value</th><th class="num">Expected cost</th><th class="num">PO cost raised</th><th class="num">Est. still to raise</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
       <tbody>${pendingShown.slice(0, f.lim2).map(({h, st, raised, est, bal}) => `<tr class="clickable" data-xpf-so="${h.so}">
         <td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}${h.rep ? ' · ' + xe(h.rep) : ''}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td>
         <td>${st.key === 'part' ? `<span class="pill warn"><span class="dot"></span>Part PO</span><div class="cell-sub">${xe(st.reason)}</div>` : '<span class="pill neutral"><span class="dot"></span>No PO</span>'}</td>
@@ -12309,31 +12334,31 @@ function pfRender(part){   // part: 'payables' | 'flushout'
     </table></div>${more(pendingShown.length, f.lim2, 'lim2')}` : ''}
     ${show('t4') ? `
     <div class="group-label" style="margin-top:22px;">1 · Next to flush out <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— fully raised SOs with a factory-confirmed completion deadline</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">Only SOs from table 2 whose completion deadline is confirmed (not blank) appear here, soonest deadline first. Payable = what's still owed to vendors against this SO's POs — the real balance for a PO dated after 31 Aug 2026, or the gross cost raised for an earlier PO (its balance is only known at the vendor level, in Payables Management). Collectible = the same balance as table 2.</div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Only SOs from table 2 whose completion deadline is confirmed (not blank) appear here, soonest deadline first. Payable = what's still owed to vendors against this SO's POs — the real balance for a PO dated after 31 Aug 2026, or the gross cost raised for an earlier PO (its balance is only known at the vendor level, in Payables Management). Flush out amount = what the client still has to pay, incl. GST.</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_q4" placeholder="Search by client or SO number" value="${xe(f.q4)}"></div>
       <button class="btn btn-ghost btn-sm" id="x_pf_csv4">Download CSV</button>
     </div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Completion deadline</th><th class="num">Payable to vendors</th><th class="num">Collectible from customer</th></tr></thead>
+      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Completion deadline</th><th class="num">Payable to vendors</th><th class="num">Order value (before GST)</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
       <tbody>${flushoutShown.slice(0, f.lim4).map(({h, completion, payable, bal}) => `<tr class="clickable" data-xpf-so="${h.so}">
-        <td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td>${fmtDate(completion)}</td><td class="num">${rupees(payable)}</td><td class="num"><strong>${rupees(bal)}</strong></td></tr>`).join('') || `<tr><td colspan="6"><div class="empty-note">No SOs with a factory-confirmed completion deadline match these filters yet.</div></td></tr>`}</tbody>
+        <td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td>${fmtDate(completion)}</td><td class="num">${rupees(payable)}</td><td class="num">${rupees(h.value)}</td><td class="num"><strong>${rupees(bal)}</strong></td></tr>`).join('') || `<tr><td colspan="7"><div class="empty-note">No SOs with a factory-confirmed completion deadline match these filters yet.</div></td></tr>`}</tbody>
     </table></div>${more(flushoutShown.length, f.lim4, 'lim4')}` : ''}
     ${show('t3') ? `
-    <div class="group-label" style="margin-top:22px;">2 · Fully raised SOs — balance collectible <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand for POs and deadlines</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">Balance = Total PI Value (incl. GST) minus Total Collection, both from Daily PI Revenue. Only ${collectedShare}% of open SOs show any collection in that file, so balances will read high until collections are captured fully (the Collections Receipts exports can fill this in). Completion deadline = the latest factory-confirmed date across the SO's factory lines; it reads "Yet to be confirmed" until every one of them is closed (or if the SO has no factory lines at all).</div>
+    <div class="group-label" style="margin-top:22px;">2 · Fully raised SOs — flush out amount <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand for POs and deadlines</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Flush out amount = Total PI Value (incl. GST) minus Total Collection, both from Daily PI Revenue. Only ${collectedShare}% of open SOs show any collection in that file, so balances will read high until collections are captured fully (the Collections Receipts exports can fill this in). Completion deadline = the latest factory-confirmed date across the SO's factory lines; it reads "Yet to be confirmed" until every one of them is closed (or if the SO has no factory lines at all).</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_q3" placeholder="Search by client or SO number" value="${xe(f.q3)}"></div>
       <button class="btn btn-ghost btn-sm" id="x_pf_csv3">Download CSV</button>
     </div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th></th><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th class="num">POs</th><th class="num">Order value (incl. GST)</th><th class="num">Collected</th><th class="num">Balance collectible</th><th>Completion deadline</th></tr></thead>
+      <thead><tr><th></th><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th class="num">POs</th><th class="num">Order value (before GST)</th><th class="num">Order value (incl. GST)</th><th class="num">Collected (incl. GST)</th><th class="num">Flush out amount (incl. GST)</th><th>Completion deadline</th></tr></thead>
       <tbody>${fullShown.slice(0, f.lim3).map(({h, bal, completion}) => { const open = f.exp3.has(h.so); const conf = confirmedLines(h.so); const pos = [...new Set(conf.map(o => o.po).filter(Boolean))]; return `
-        <tr class="clickable" data-xpf-exp3="${h.so}"><td class="mono">${open?'−':'+'}</td><td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td class="num">${pos.length}</td><td class="num">${rupees(h.total)}</td><td class="num">${rupees(h.collected)}</td><td class="num"><strong>${rupees(bal)}</strong></td><td>${completion ? fmtDate(completion) : '<span class="cell-sub">Yet to be confirmed</span>'}</td></tr>
-        ${open ? `<tr><td colspan="9" style="padding:0;"><div style="background:var(--surface-sunken);padding:8px 14px 12px 34px;"><table class="grid-table">
+        <tr class="clickable" data-xpf-exp3="${h.so}"><td class="mono">${open?'−':'+'}</td><td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td class="num">${pos.length}</td><td class="num">${rupees(h.value)}</td><td class="num">${rupees(h.total)}</td><td class="num">${rupees(h.collected)}</td><td class="num"><strong>${rupees(bal)}</strong></td><td>${completion ? fmtDate(completion) : '<span class="cell-sub">Yet to be confirmed</span>'}</td></tr>
+        ${open ? `<tr><td colspan="10" style="padding:0;"><div style="background:var(--surface-sunken);padding:8px 14px 12px 34px;"><table class="grid-table">
           <thead><tr><th>PO</th><th>Vendor</th><th>PO date</th><th class="num">SKUs</th><th>Committed delivery</th><th>Production deadline</th></tr></thead>
           <tbody>${pos.map(po => { const ls_ = conf.filter(o => o.po === po); const pd = ls_.map(o => o.productionDeadline).filter(Boolean).sort(); const p = PO_INDEX[po] || {}; return `<tr><td class="mono">${po}</td><td>${xe(p.supplier || ls_[0].supplier || '—')}</td><td>${fmtDate(p.date || ls_[0].poRaisedDate)}</td><td class="num">${ls_.length}</td><td>${earliestCd(ls_)}</td><td>${pd.length ? fmtDate(pd[0]) : '<span class="cell-sub">Awaiting Job Card</span>'}</td></tr>`; }).join('')}</tbody>
-        </table></div></td></tr>` : ''}`; }).join('') || `<tr><td colspan="9"><div class="empty-note">No fully raised SOs match these filters.</div></td></tr>`}</tbody>
+        </table></div></td></tr>` : ''}`; }).join('') || `<tr><td colspan="10"><div class="empty-note">No fully raised SOs match these filters.</div></td></tr>`}</tbody>
     </table></div>${more(fullShown.length, f.lim3, 'lim3')}` : ''}`;
 }
 renderPayablesPreview = () => pfRender('payables');
@@ -12355,6 +12380,9 @@ extraWiring.push(() => {
   const q2 = document.getElementById('x_pf_q2'); if (q2) q2.addEventListener('input', e => { f.q2 = e.target.value; f.lim2 = 10; rerenderKeep('x_pf_q2'); });
   const q3 = document.getElementById('x_pf_q3'); if (q3) q3.addEventListener('input', e => { f.q3 = e.target.value; f.lim3 = 10; rerenderKeep('x_pf_q3'); });
   const q4 = document.getElementById('x_pf_q4'); if (q4) q4.addEventListener('input', e => { f.q4 = e.target.value; f.lim4 = 10; rerenderKeep('x_pf_q4'); });
+  const csv0 = document.getElementById('x_pf_csv0'); if (csv0) csv0.addEventListener('click', () => { const D = pfDue();
+    const rows = [['Due','Status','Vendor','Type','PO','SO','Customer','PO value','Paid','Amount due (before GST)','Why this date']].concat(D.rows.map(x => [x.was || x.date, x.overdue ? 'Overdue' : 'Due this week', x.vendor, XP_KIND[x.kind], x.po, x.so, (DPI_BY_SO[x.so] || {}).customer || '', Math.round(x.poValue), Math.round(x.paid), Math.round(x.amount), x.basis]));
+    downloadCsv('payments-due.csv', rows.map(r => r.map(csvCell).join(',')).join('\r\n')); });
   const csv1 = document.getElementById('x_pf_csv1'); if (csv1) csv1.addEventListener('click', () => {
     const { vendorsShown } = pfCompute();
     const headers = ['Vendor','Internal','POs','PO value (all-time)','Opening balance (pre-1 Sep 2026)','Paid (post-1 Sep 2026)','Balance','Oldest PO'];
@@ -12363,20 +12391,20 @@ extraWiring.push(() => {
   });
   const csv2 = document.getElementById('x_pf_csv2'); if (csv2) csv2.addEventListener('click', () => {
     const { pendingShown } = pfCompute();
-    const headers = ['SO','Customer','SO date','Site','Status','Order value','Expected cost','PO cost raised','Est. still to raise','Balance collectible'];
+    const headers = ['SO','Customer','SO date','Site','Status','Order value','Expected cost','PO cost raised','Est. still to raise','Flush out amount (incl GST)'];
     const rows = pendingShown.map(({h, st, raised, est, bal}) => [h.so, h.customer, h.date, h.city, st.key === 'part' ? 'Part PO' : 'No PO', h.value, h.cost, raised || '', est, bal]);
     downloadCsv('sos-pos-still-to-be-raised.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   });
   const csv3 = document.getElementById('x_pf_csv3'); if (csv3) csv3.addEventListener('click', () => {
     const { fullShown } = pfCompute();
-    const headers = ['SO','Customer','SO date','Site','Order value (incl GST)','Collected','Balance collectible','Completion deadline'];
-    const rows = fullShown.map(({h, bal, completion}) => [h.so, h.customer, h.date, h.city, h.total, h.collected, bal, completion || 'Yet to be confirmed']);
+    const headers = ['SO','Customer','SO date','Site','Order value (before GST)','Order value (incl GST)','Collected (incl GST)','Flush out amount (incl GST)','Completion deadline'];
+    const rows = fullShown.map(({h, bal, completion}) => [h.so, h.customer, h.date, h.city, h.value, h.total, h.collected, bal, completion || 'Yet to be confirmed']);
     downloadCsv('fully-raised-sos.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   });
   const csv4 = document.getElementById('x_pf_csv4'); if (csv4) csv4.addEventListener('click', () => {
     const { flushoutShown } = pfCompute();
-    const headers = ['SO','Customer','SO date','Site','Completion deadline','Payable to vendors','Collectible from customer'];
-    const rows = flushoutShown.map(({h, completion, payable, bal}) => [h.so, h.customer, h.date, h.city, completion, payable, bal]);
+    const headers = ['SO','Customer','SO date','Site','Completion deadline','Payable to vendors','Order value (before GST)','Flush out amount (incl GST)'];
+    const rows = flushoutShown.map(({h, completion, payable, bal}) => [h.so, h.customer, h.date, h.city, completion, payable, h.value, bal]);
     downloadCsv('next-to-flush-out.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   });
 });
@@ -16123,7 +16151,7 @@ window.__xcat = { index:xCatIndex, reason:xCatReason, owners:xCatOwners };   // 
 //   MFPL    — at least 50% of each MFPL PO paid by 30 days before its factory date; the rest when the PO flushes out.
 //             MFPL payments (Payment Expenses Report, after the cutoff) are allocated oldest PO first.
 // Money in (flushout = dispatch to the client, part or full):
-//   each open SO's value still to dispatch (SO value − Dispatch Sheet value), spread over its PO lines by cost;
+//   what the client still has to pay on each open SO (incl. GST; JK 28 Dec), spread over its PO lines by cost;
 //   a line flushes on its Last Mile dispatch booking date, else factory date + 5 working days (Mon–Sat).
 const XP_FAB_UOM = /^(MTR|MTRS|METER|METRE|SQFT|SQ\.? ?FT)$/i;
 const xpNk = v => String(v || '').toUpperCase().replace(/^[A-Z0-9]+-->/, '').replace(/[^A-Z0-9]/g, '');
@@ -16148,7 +16176,7 @@ function xProjCompute(){
   const soF = {}, soMfplDate = {};
   Object.keys(linesBySo).forEach(so => { linesBySo[so].forEach(o => { const f = effF(o); if (f && (!soF[so] || f < soF[so])) soF[so] = f;
     if (MFPL_POS.has(o.po)){ const d = (poMeta[o.po] || {}).date; if (d && (!soMfplDate[so] || d < soMfplDate[so])) soMfplDate[so] = d; } }); });
-  const due = (d, basis) => !d ? { date:null, overdue:false, basis } : d < today ? { date:today, overdue:true, basis:basis + ' — was ' + fmtDate(d) } : { date:d, overdue:false, basis };
+  const due = (d, basis) => !d ? { date:null, overdue:false, basis } : d < today ? { date:today, overdue:true, was:d, basis:basis + ' — was ' + fmtDate(d) } : { date:d, overdue:false, basis };
   // ---- MFPL: oldest-first allocation of post-cutoff payments
   const mfplOpening = (X.openingPayables || []).filter(v => MFPL_CODES.has(v.code) || /MFPL|MAGARI FURNITURE/i.test(v.vendor || '')).reduce((s, v) => s + (v.closingTaxable || 0), 0);
   let pool = (X.payments || []).filter(p => MFPL_CODES.has(p.supplierCode) && (p.date || '') > cut).reduce((s, p) => s + (p.beforeTax || 0), 0);
@@ -16174,25 +16202,29 @@ function xProjCompute(){
     const t30 = addD(soMfplDate[p.so], 30), fd = soF[p.so] || null, t21 = fd ? addD(fd, -21) : null;
     const d = t30 >= today ? { date:t30, overdue:false, basis:'30 days after the furniture PO (' + fmtDate(soMfplDate[p.so]) + ')' }
       : t21 && t21 >= today ? { date:t21, overdue:false, basis:'30-day date passed (' + fmtDate(t30) + '); 21 days before the factory date ' + fmtDate(fd) }
-      : { date:today, overdue:true, basis:'30-day date ' + fmtDate(t30) + (t21 ? ' and factory − 21 date ' + fmtDate(t21) : ' passed, no factory date') + ' passed' };
+      : { date:today, overdue:true, was:t21 && t21 > t30 ? t21 : t30, basis:'30-day date ' + fmtDate(t30) + (t21 ? ' and factory − 21 date ' + fmtDate(t21) : ' passed, no factory date') + ' passed' };
     items.push(Object.assign({ kind:'fabric', dir:-1, amount:bal, so:p.so, po:p.po, vendor:p.supplier, poDate:p.date, poValue:p.fabCp, paid:paidByPo[p.po] || 0, factory:fd }, d));
   });
-  // ---- flushout (money in)
+  // ---- flush out (money in): what the client still has to pay on each open SO (JK, 28 Dec), spread over its PO lines by cost.
+  // Every open SO with a balance is here, so the total equals the Flush out amount box.
   const dispBy = {}; (X.dispatches || []).forEach(d => { if (!/cancel|reject/i.test(d.status || '')) dispBy[d.so] = (dispBy[d.so] || 0) + (d.grossPreGst || 0); });
-  Object.keys(linesBySo).forEach(so => {
-    const h = DPI_BY_SO[so], rem = Math.max(0, (h.value || 0) - (dispBy[so] || 0)); if (rem <= 0.5) return;
-    const ls = linesBySo[so], w = ls.map(o => cpBy[o.po + '|' + o.sku] || 0), tw = w.reduce((a, b) => a + b, 0);
+  SELECTABLE.forEach(h => {
+    const so = h.so, amt = flushDue(h); if (amt <= 0.5) return;
+    const ex = flushDueEx(h), ls = linesBySo[so] || [], base = { kind:'flush', dir:1, so, vendor:'', soValue:h.value, dispatched:dispBy[so] || 0, factory:soF[so] || null };
+    if (!ls.length){ items.push(Object.assign({ amount:amt, amountEx:ex, po:'', date:null, overdue:false, basis:'No PO raised yet' }, base)); return; }
+    if (h.value && h.value - (dispBy[so] || 0) <= 0.5){ items.push(Object.assign({ amount:amt, amountEx:ex, po:[...new Set(ls.map(o => o.po))].join(', '), date:today, overdue:true, basis:'Fully dispatched, balance not collected' }, base)); return; }
+    const w = ls.map(o => cpBy[o.po + '|' + o.sku] || 0), tw = w.reduce((a, b) => a + b, 0);
     const groups = {};
     ls.forEach((o, i) => { const f = flushDate(o), key = f ? f.d : ''; const g = groups[key] = groups[key] || { d:f ? f.d : null, how:f ? f.how : 'No dispatch booking or factory date yet', share:0, pos:new Set() };
       g.share += tw ? w[i] / tw : 1 / ls.length; g.pos.add(o.po); });
-    Object.values(groups).forEach(g => items.push(Object.assign({ kind:'flush', dir:1, amount:rem * g.share, so, po:[...g.pos].join(', '), vendor:'', soValue:h.value, dispatched:dispBy[so] || 0, factory:soF[so] || null },
+    Object.values(groups).forEach(g => items.push(Object.assign({ amount:amt * g.share, amountEx:ex * g.share, po:[...g.pos].join(', ') }, base,
       g.d ? due(g.d, g.how) : { date:null, overdue:false, basis:g.how })));
   });
   const fabOpening = (X.openingPayables || []).filter(v => /fabric/i.test(v.vertical || '')).reduce((s, v) => s + (v.closingTaxable || 0), 0);
   return XP_CACHE = { items, today, cut, mfplPoolTotal, mfplOpening, mfplUnallocated, fabOpening, fabVendorCount:fabVendors.size };
 }
 const _raProj = renderAll; renderAll = function(){ XP_CACHE = null; return _raProj.apply(this, arguments); };
-const XP_KIND = { fabric:'Fabric vendors', mfpl50:'MFPL — 50% advance', mfplBal:'MFPL — balance', flush:'Flushout (in)' };
+const XP_KIND = { fabric:'Fabric vendors', mfpl50:'MFPL — 50% advance', mfplBal:'MFPL — balance', flush:'Flush out (in)' };
 function xpBuckets(C, mode){
   const t = C.today, B = [{ k:'overdue', label:'Overdue (due now)' }];
   if (mode === 'month'){ const m0 = t.slice(0, 7); for (let i = 0; i < 6; i++){ const d = new Date(m0 + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + i); const k = d.toISOString().slice(0, 7);
@@ -16205,23 +16237,23 @@ function xpBuckets(C, mode){
 function xProjView(){
   const C = xProjCompute(), mode = state.xpMode || 'week', { B, of } = xpBuckets(C, mode);
   const q = (state.xpQ || '').trim().toLowerCase(), sel = state.xpBucket || '', kind = state.xpKind || '';
-  const rows = B.map(b => ({ b, fabric:0, mfpl50:0, mfplBal:0, flush:0 }));
+  const rows = B.map(b => ({ b, fabric:0, mfpl50:0, mfplBal:0, flush:0, flushEx:0 }));
   const idx = {}; rows.forEach(r => idx[r.b.k] = r);
-  C.items.forEach(x => { x.bucket = of(x); idx[x.bucket][x.kind] += x.amount; });
+  C.items.forEach(x => { x.bucket = of(x); idx[x.bucket][x.kind] += x.amount; if (x.kind === 'flush') idx[x.bucket].flushEx += x.amountEx; });
   let cum = 0;
   const R = v => v ? fmtRupees(Math.round(v)) : '—';
-  const tr = rows.map(r => { const out = r.fabric + r.mfpl50 + r.mfplBal, net = r.flush - out; if (r.b.k !== 'nodate') cum += net;
-    return `<tr class="clickable" data-xp-bucket="${r.b.k}" ${sel === r.b.k ? 'style="background:var(--surface-sunken);"' : ''}><td>${xe(r.b.label)}</td><td class="num">${R(r.fabric)}</td><td class="num">${R(r.mfpl50)}</td><td class="num">${R(r.mfplBal)}</td><td class="num"><b>${R(out)}</b></td><td class="num">${R(r.flush)}</td><td class="num" style="color:${net < 0 ? 'var(--critical)' : 'inherit'}">${net ? (net < 0 ? '−' : '') + fmtRupees(Math.abs(Math.round(net))) : '—'}</td><td class="num cell-sub">${r.b.k === 'nodate' ? '' : (cum < 0 ? '−' : '') + fmtRupees(Math.abs(Math.round(cum)))}</td></tr>`; }).join('');
+  const tr = rows.map(r => { const out = r.fabric + r.mfpl50 + r.mfplBal, net = r.flushEx - out; if (r.b.k !== 'nodate') cum += net;
+    return `<tr class="clickable" data-xp-bucket="${r.b.k}" ${sel === r.b.k ? 'style="background:var(--surface-sunken);"' : ''}><td>${xe(r.b.label)}</td><td class="num">${R(r.fabric)}</td><td class="num">${R(r.mfpl50)}</td><td class="num">${R(r.mfplBal)}</td><td class="num"><b>${R(out)}</b></td><td class="num"><b>${R(r.flush)}</b></td><td class="num">${R(r.flushEx)}</td><td class="num" style="color:${net < 0 ? 'var(--critical)' : 'inherit'}">${net ? (net < 0 ? '−' : '') + fmtRupees(Math.abs(Math.round(net))) : '—'}</td><td class="num cell-sub">${r.b.k === 'nodate' ? '' : (cum < 0 ? '−' : '') + fmtRupees(Math.abs(Math.round(cum)))}</td></tr>`; }).join('');
   const tot = k => C.items.filter(x => x.kind === k).reduce((s, x) => s + x.amount, 0);
   let list = C.items.filter(x => (!sel || x.bucket === sel) && (!kind || x.kind === kind) && (!q || (x.so + ' ' + x.po + ' ' + (x.vendor || '') + ' ' + ((DPI_BY_SO[x.so] || {}).customer || '')).toLowerCase().includes(q)));
   list.sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999') || b.amount - a.amount);
   state.xpList = list;
   const lim = state.xpLimit || 50;
   return `
-    <div class="preview-banner">${icon('coin')} <div><strong>Projection Analysis — admin preview until go-live.</strong> When money is due out to fabric vendors and MFPL, and when it comes back in as flushout (dispatch to the client, part or full). Pre-GST. Covers POs raised after ${fmtDate(C.cut)}; older debt is in the opening balances. Click a row to list what's in it.</div></div>
+    <div class="preview-banner">${icon('coin')} <div><strong>Projection Analysis — admin preview until go-live.</strong> When money is due out to fabric vendors and MFPL, and when the flush out amount (what clients still have to pay) should come in. Money out and the net are before GST; the flush out amount includes GST and is also shown before GST. Money out covers POs raised after ${fmtDate(C.cut)}; older debt is in the opening balances. Click a row to list what's in it.</div></div>
     <div class="card" style="padding:14px 16px;margin-bottom:12px;">
       <div style="display:flex;gap:16px;flex-wrap:wrap;">
-        ${[['fabric', 'Fabric vendors to pay'], ['mfpl50', 'MFPL 50% advance to pay'], ['mfplBal', 'MFPL balance to pay'], ['flush', 'Flushout to come in']].map(([k, l]) => `<div style="min-width:160px;"><div class="cell-sub">${l}</div><div style="font-size:20px;font-weight:650;">${fmtRupees(Math.round(tot(k)))}</div></div>`).join('')}
+        ${[['fabric', 'Fabric vendors to pay'], ['mfpl50', 'MFPL 50% advance to pay'], ['mfplBal', 'MFPL balance to pay'], ['flush', 'Flush out amount to come in (incl. GST)']].map(([k, l]) => `<div style="min-width:160px;"><div class="cell-sub">${l}</div><div style="font-size:20px;font-weight:650;">${fmtRupees(Math.round(tot(k)))}</div></div>`).join('')}
       </div>
       <div class="cell-sub" style="margin-top:8px;">MFPL payments after ${fmtDate(C.cut)}: ${fmtRupees(Math.round(C.mfplPoolTotal))}, allocated oldest PO first${C.mfplOpening ? ` (after the opening balance ${fmtRupees(Math.round(C.mfplOpening))})` : ''}${C.mfplUnallocated > 0.5 ? `; ${fmtRupees(Math.round(C.mfplUnallocated))} more than every PO since then` : ''}. Fabric vendors' opening balance (not scheduled here): ${fmtRupees(Math.round(C.fabOpening))} across ${C.fabVendorCount} vendor(s).</div>
     </div>
@@ -16229,27 +16261,27 @@ function xProjView(){
       <button class="filter-chip" data-xp-mode="week" aria-pressed="${mode === 'week'}">By week (13)</button><button class="filter-chip" data-xp-mode="month" aria-pressed="${mode === 'month'}">By month (6)</button>
     </div>
     <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th>Period</th><th class="num">Fabric</th><th class="num">MFPL 50%</th><th class="num">MFPL balance</th><th class="num">Total out</th><th class="num">Flushout in</th><th class="num">Net</th><th class="num">Running net</th></tr></thead>
+      <thead><tr><th>Period</th><th class="num">Fabric</th><th class="num">MFPL 50%</th><th class="num">MFPL balance</th><th class="num">Total out</th><th class="num">Flush out amount (incl. GST)</th><th class="num">Flush out before GST</th><th class="num" title="Flush out before GST less total out, so both sides are before GST">Net (before GST)</th><th class="num">Running net</th></tr></thead>
       <tbody>${tr}</tbody></table></div>
     <div class="toolbar" style="margin-top:18px;">
       <div class="search">${icon('grid')}<input id="xpQ" placeholder="Search SO, PO, vendor or customer" value="${xe(state.xpQ || '')}"></div>
-      <div class="filter-row">${[['', 'All'], ['fabric', 'Fabric'], ['mfpl50', 'MFPL 50%'], ['mfplBal', 'MFPL balance'], ['flush', 'Flushout']].map(([k, l]) => `<button class="filter-chip" data-xp-kind="${k}" aria-pressed="${kind === k}">${l}</button>`).join('')}
+      <div class="filter-row">${[['', 'All'], ['fabric', 'Fabric'], ['mfpl50', 'MFPL 50%'], ['mfplBal', 'MFPL balance'], ['flush', 'Flush out']].map(([k, l]) => `<button class="filter-chip" data-xp-kind="${k}" aria-pressed="${kind === k}">${l}</button>`).join('')}
         ${sel ? `<button class="filter-chip" data-xp-bucket="" aria-pressed="true">${xe((B.find(b => b.k === sel) || {}).label || '')} ✕</button>` : ''}</div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin:-6px 0 10px;"><span class="cell-sub">${list.length} item(s) · ${fmtRupees(Math.round(list.reduce((s, x) => s + x.amount * x.dir, 0)))} net</span><button class="btn btn-ghost btn-sm" id="xpCsv">Download CSV</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:-6px 0 10px;"><span class="cell-sub">${list.length} item(s) · ${fmtRupees(Math.round(list.reduce((s, x) => s + (x.kind === 'flush' ? x.amountEx : x.amount) * x.dir, 0)))} net before GST</span><button class="btn btn-ghost btn-sm" id="xpCsv">Download CSV</button></div>
     <div class="card table-wrap"><table class="grid-table">
       <thead><tr><th>Due</th><th>Type</th><th>SO / Customer</th><th>PO</th><th>Vendor</th><th class="num">Amount</th><th>Why this date</th></tr></thead>
       <tbody>${list.slice(0, lim).map(x => `<tr><td>${x.date ? fmtDate(x.date) : '—'}${x.overdue ? ' <span class="pill critical"><span class="dot"></span>Overdue</span>' : ''}</td><td>${XP_KIND[x.kind]}</td>
         <td><div class="cell-primary">${xe(x.so)}</div><div class="cell-sub">${xe((DPI_BY_SO[x.so] || {}).customer || '')}</div></td><td class="mono">${xe(x.po)}</td><td>${xe(x.vendor || '')}</td>
-        <td class="num">${x.dir < 0 ? '−' : ''}${fmtRupees(Math.round(x.amount))}</td><td class="cell-sub">${xe(x.basis)}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty-note">Nothing here.</div></td></tr>'}</tbody></table></div>
+        <td class="num">${x.dir < 0 ? '−' : ''}${fmtRupees(Math.round(x.amount))}${x.kind === 'flush' ? `<div class="cell-sub">incl. GST · order value ${fmtRupees(Math.round(x.soValue || 0))}</div>` : ''}</td><td class="cell-sub">${xe(x.basis)}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty-note">Nothing here.</div></td></tr>'}</tbody></table></div>
     ${list.length > lim ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${list.length}.</span><button class="btn btn-ghost btn-sm" id="xpMore">Show 50 more</button></div>` : ''}
-    <div class="cell-sub" style="margin-top:14px;line-height:1.6;"><b>Rules.</b> Fabric: POs from fabric vendors (InvoicedOS "Furniture Fabrics") in metres or sq ft, on an SO that has an MFPL PO; balance = PO value − payments against that PO; due 30 days after the SO's first MFPL PO; once that has passed, 21 days before the factory date; then overdue. MFPL: each PO's payments allocated oldest PO first; at least 50% due 30 days before its earliest factory date; the rest when its last line flushes out. Flushout: SO value (pre-GST) less what the Dispatch Sheet shows dispatched, spread over the SO's PO lines by PO cost; each line flushes on its Last Mile dispatch booking date, otherwise factory date + 5 working days (Mon–Sat). Lines with neither are under "No date yet".</div>`;
+    <div class="cell-sub" style="margin-top:14px;line-height:1.6;"><b>Rules.</b> Fabric: POs from fabric vendors (InvoicedOS "Furniture Fabrics") in metres or sq ft, on an SO that has an MFPL PO; balance = PO value − payments against that PO; due 30 days after the SO's first MFPL PO; once that has passed, 21 days before the factory date; then overdue. MFPL: each PO's payments allocated oldest PO first; at least 50% due 30 days before its earliest factory date; the rest when its last line flushes out. Flush out amount: Total PI Value (incl. GST) less Total Collection, spread over the SO's PO lines by PO cost; each line flushes on its Last Mile dispatch booking date, otherwise factory date + 5 working days (Mon–Sat). Lines with neither, and SOs with no PO, are under "No date yet". An SO that is fully dispatched but not fully paid is under Overdue.</div>`;
 }
 function xpCsv(){
   const q = v => `"${xlFix(v).replace(/"/g, '""')}"`;
-  const head = ['Type', 'Direction', 'Due date', 'Overdue', 'SO Number', 'Customer', 'PO Number', 'Vendor', 'PO date', 'PO / SO value', 'Paid / dispatched', 'Amount (pre-GST)', 'Factory date', 'Why this date'];
+  const head = ['Type', 'Direction', 'Due date', 'Overdue', 'SO Number', 'Customer', 'PO Number', 'Vendor', 'PO date', 'PO / SO value', 'Paid / dispatched', 'Amount before GST', 'Flush out amount (incl. GST)', 'Factory date', 'Why this date'];
   const L = [head.map(q).join(',')].concat((state.xpList || []).map(x => [XP_KIND[x.kind], x.dir < 0 ? 'Out' : 'In', x.date || '', x.overdue ? 'Yes' : '', x.so, (DPI_BY_SO[x.so] || {}).customer || '', x.po, x.vendor || '', x.poDate || '',
-    Math.round(x.poValue != null ? x.poValue : x.soValue || 0), Math.round(x.paid != null ? x.paid : x.dispatched || 0), Math.round(x.amount), x.factory || '', x.basis].map(q).join(',')));
+    Math.round(x.poValue != null ? x.poValue : x.soValue || 0), Math.round(x.paid != null ? x.paid : x.dispatched || 0), Math.round(x.kind === 'flush' ? x.amountEx : x.amount), x.kind === 'flush' ? Math.round(x.amount) : '', x.factory || '', x.basis].map(q).join(',')));
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + L.join('\r\n')], { type:'text/csv' }));
   a.download = 'Projection Analysis ' + todayStr() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
@@ -17710,8 +17742,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     // ---------------------------------------------------------------- Step 2 (JK, 8 Dec 2026): Month forecast, Achieved, values
     // Values are shown only to admins and to people on the "Planning values" list (User Permissions › Menu visibility).
     // PO value to MFPL = the PO Summary "CP" of the line. CP is already the line total (qty × unit cost), pre-GST, so it is
-    // not multiplied by qty again. Flush out value = the line's share of its SO's value before GST (PI taxable amount),
-    // split over all the SO's PO lines by cost: the same split Flush Out Tracker › Projection Analysis uses. Internal (IDC) stock
+    // not multiplied by qty again. Order value = the line's share of its SO's value before GST (PI taxable amount),
+    // split over all the SO's PO lines by cost. Flush out = the same share of what the client still has to pay, incl. GST (JK 28 Dec). Internal (IDC) stock
     // orders have no client, so no flush out. Completed (Achieved) = QC report ticked AND packing done (JK: option b).
     const PV_KEY = 'ob_plan_values';
     const plMe = () => String((window.__OB && window.__OB.user && window.__OB.user.uid) || (state.currentUser && state.currentUser.id) || '');
@@ -17723,14 +17755,14 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const cp = (POL_BY_PO[o.po] || []).filter(l => l.code === o.sku && (l.linkSo || l.so) === o.so).reduce((a, l) => a + (l.cp || 0), 0);
       const h = DPI_BY_SO[o.so], tot = plSoCp()[o.so] || 0;
       const stock = !h || h.ic;
-      const flush = !stock && h.value && tot ? h.value * cp / tot : 0;
-      return { cp, flush, stock };
+      const share = !stock && tot ? cp / tot : 0;
+      return { cp, val:(h && h.value || 0) * share, flush:flushDue(h) * share, stock };
     }
     const plL = n => { n = Math.round(n || 0); return n >= 1e7 ? '₹' + (n / 1e7).toFixed(2) + ' Cr' : n >= 1e5 ? '₹' + (n / 1e5).toFixed(1) + ' L' : fmtRupees(n); };
     const plMonthName = k => new Date(k + '-01T00:00:00Z').toLocaleDateString('en-GB', { month:'short', year:'numeric', timeZone:'UTC' });
     function plSum(rows){
-      const m = { lines:rows.length, qty:0, cp:0, flush:0, sos:new Set(), pos:new Set(), skus:new Set(), behind:0, stock:0 };
-      rows.forEach(L => { const v = L.v || (L.v = plVal(L.o)); m.qty += L.qty; m.cp += v.cp; m.flush += v.flush; m.sos.add(L.o.so); m.pos.add(L.o.po); m.skus.add(L.o.sku);
+      const m = { lines:rows.length, qty:0, cp:0, val:0, flush:0, sos:new Set(), pos:new Set(), skus:new Set(), behind:0, stock:0 };
+      rows.forEach(L => { const v = L.v || (L.v = plVal(L.o)); m.qty += L.qty; m.cp += v.cp; m.val += v.val; m.flush += v.flush; m.sos.add(L.o.so); m.pos.add(L.o.po); m.skus.add(L.o.sku);
         if (L.slack != null && L.slack < 0) m.behind++; if (v.stock) m.stock++; });
       return m;
     }
@@ -17753,29 +17785,29 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       B.forEach(b => { b.fullPos = Object.keys(poEnd).filter(po => pB(poEnd[po]) === b.k); b.nFull = b.fullPos.length; });
       const sel = B.find(b => b.k === state.plMonth) || B.find(b => b.k === cur) || B[1];
       const by = state.plMby || 'qty';
-      const th = money ? '<th class="num">PO value to MFPL</th><th class="num">Flush out</th>' : '';
-      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.flush)}</td>` : '';
+      const th = money ? '<th class="num">PO value to MFPL</th><th class="num">Order value</th><th class="num">Flush out</th>' : '';
+      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.val)}</td><td class="num">${plL(m.flush)}</td>` : '';
       const sos = {}; sel.rows.forEach(L => { (sos[L.o.so] = sos[L.o.so] || []).push(L); });
       const soRows = Object.keys(sos).map(so => { const h = DPI_BY_SO[so] || {}, m = plSum(sos[so]), d = sos[so].map(L => L.F).filter(Boolean).sort();
-        return { so, h, m, last:d.length ? d[d.length - 1] : null, owe:h.value && !h.ic ? Math.max(0, h.value - (h.collectedExTax || 0)) : 0 }; })
+        return { so, h, m, last:d.length ? d[d.length - 1] : null, owe:h.ic ? 0 : flushDue(h) }; })
         .sort((a, b) => (a.last || '9999').localeCompare(b.last || '9999'));
       return plCover(open) + `
       <div class="card" style="padding:14px 18px;">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;"><span class="cell-primary" style="margin-right:6px;">Open factory work by month of the factory date</span>
-          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-mby="${k}">${t}</button>`).join('')}</div>
+          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['val', 'Order value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-mby="${k}">${t}</button>`).join('')}</div>
         ${by === 'nFull' ? '<div class="cell-sub" style="margin-bottom:6px;">Each PO counted once, in the month of its last open line\'s factory date: the month the whole PO can be finished.</div>' : ''}
-        ${plBars(B, by, by === 'cp' || by === 'flush' ? plL : n => n)}
+        ${plBars(B, by, by === 'cp' || by === 'val' || by === 'flush' ? plL : n => n)}
       </div>
       <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">SOs</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th class="num">Full POs</th><th class="num">Behind</th>${th}</tr></thead>
         <tbody>${B.map(b => `<tr class="clickable" data-pl-month="${b.k}" ${b === sel ? 'style="background:var(--surface-sunken);"' : ''}><td><div class="cell-primary">${xe(b.label)}</div>${b.note ? `<div class="cell-sub">${b.note}</div>` : ''}</td>
           <td class="num">${b.sos.size}</td><td class="num">${b.pos.size}</td><td class="num">${b.skus.size}</td><td class="num">${b.qty}</td><td class="num">${b.nFull}</td><td class="num">${b.behind ? `<span style="color:var(--critical)">${b.behind}</span>` : '—'}</td>${td(b)}</tr>`).join('')}
         <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${Object.keys(poEnd).length}</td><td class="num">${m.behind}</td>${td(m)}`)(plSum(open))}</tr></tbody></table></div>
       <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${soRows.length} sales order${soRows.length === 1 ? '' : 's'}, latest factory date last</div>
-      ${soRows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>SO</th><th>Customer</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th>Last factory date</th>${th}${money ? '<th class="num">Client still owes (SO)</th>' : ''}</tr></thead>
+      ${soRows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>SO</th><th>Customer</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th>Last factory date</th>${th}${money ? '<th class="num">Flush out, whole SO</th>' : ''}</tr></thead>
         <tbody>${soRows.slice(0, 200).map(r => `<tr class="clickable" data-pl-goso="${xe(r.so)}"><td class="mono">${xe(r.so)}</td><td>${xe(r.h.customer || sos[r.so][0].o.customer || '')}${r.h.ic || !r.h.so ? '<div class="cell-sub">Stock order, no client</div>' : ''}${r.m.behind ? `<div class="cell-sub" style="color:var(--critical)">${r.m.behind} behind</div>` : ''}</td>
           <td class="num">${r.m.pos.size}${(n => n ? `<div class="cell-sub">${n} finish${n === 1 ? 'es' : ''} here</div>` : '')([...r.m.pos].filter(po => sel.fullPos.includes(po)).length)}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${td(r.m)}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
         ${soRows.length > 200 ? '<div class="cell-sub" style="margin-top:6px;">First 200 shown.</div>' : ''}` : '<div class="card empty-note" style="padding:16px;">Nothing in this month.</div>'}
-      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Flush out is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. "Client still owes" is the whole SO\'s value less what has been collected, before GST.' : ''}</div>`;
+      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Order value is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. Flush out is the same share of what the client still has to pay today, including GST; "Flush out, whole SO" is all of it.' : ''}</div>`;
     }
 
     function plAchieved(){
@@ -17791,28 +17823,28 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         const ontime = rows.filter(L => L.F).length ? Math.round(rows.filter(L => L.F && L.done <= L.F).length / rows.filter(L => L.F).length * 100) : null;
         return Object.assign(m, { k, label:plMonthName(k), rows, fullPos, nFull:fullPos.length, ontime }); });
       const sel = M.find(m => m.k === state.plAch) || M[M.length - 1];
-      const th = money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : '';
-      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.flush)}</td>` : '';
+      const th = money ? '<th class="num">PO value</th><th class="num">Order value</th><th class="num">Flush out</th>' : '';
+      const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.val)}</td><td class="num">${plL(m.flush)}</td>` : '';
       const by = state.plAby || 'qty';
       return `
-      <div class="preview-banner" style="margin-bottom:10px;"><div>A SKU line counts as completed when its QC report is ticked <b>and</b> packing is done on the job card, in the month the later of the two happened. A PO counts as fully completed in the month its last factory line was completed.</div></div>
+      <div class="preview-banner" style="margin-bottom:10px;"><div>A SKU line counts as completed when its QC report is ticked <b>and</b> packing is done on the job card, in the month the later of the two happened. A PO counts as fully completed in the month its last factory line was completed.${money ? ' Flush out is what clients still have to pay today on those lines, including GST, so it falls as they pay.' : ''}</div></div>
       <div class="card" style="padding:14px 18px;">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;"><span class="cell-primary" style="margin-right:6px;">Completed per month, last 6 months</span>
-          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-aby="${k}">${t}</button>`).join('')}</div>
-        ${plBars(M, by, by === 'cp' || by === 'flush' ? plL : n => n)}
+          ${[['qty', 'Pieces'], ['lines', 'SKU lines'], ['nFull', 'Full POs']].concat(money ? [['cp', 'PO value'], ['val', 'Order value'], ['flush', 'Flush out']] : []).map(([k, t]) => `<button type="button" class="btn btn-sm ${by === k ? 'btn-primary' : ''}" data-pl-aby="${k}">${t}</button>`).join('')}</div>
+        ${plBars(M, by, by === 'cp' || by === 'val' || by === 'flush' ? plL : n => n)}
       </div>
       <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">Pieces</th><th class="num">SKU lines</th><th class="num">Different SKUs</th><th class="num">Full POs</th><th class="num">On or before factory date</th>${th}</tr></thead>
         <tbody>${M.slice().reverse().map(m => `<tr class="clickable" data-pl-ach="${m.k}" ${m === sel ? 'style="background:var(--surface-sunken);"' : ''}><td class="cell-primary">${xe(m.label)}${m.k === cur ? ' <span class="cell-sub">(so far)</span>' : ''}</td>
           <td class="num">${m.qty}</td><td class="num">${m.lines}</td><td class="num">${m.skus.size}</td><td class="num">${m.nFull}</td><td class="num">${m.ontime == null ? '—' : m.ontime + '%'}</td>${td(m)}</tr>`).join('')}</tbody></table></div>
       <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${sel.lines} SKU line${sel.lines === 1 ? '' : 's'} completed${sel.nFull ? ', ' + sel.nFull + ' full PO' + (sel.nFull === 1 ? '' : 's') : ''}</div>
-      ${sel.rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Completed</th><th>SKU</th><th>Client</th><th>SO / PO</th><th class="num">Pieces</th><th>Factory date</th>${money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : ''}</tr></thead>
+      ${sel.rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>Completed</th><th>SKU</th><th>Client</th><th>SO / PO</th><th class="num">Pieces</th><th>Factory date</th>${money ? '<th class="num">PO value</th><th class="num">Order value</th><th class="num">Flush out</th>' : ''}</tr></thead>
         <tbody>${sel.rows.slice().sort((a, b) => b.done.localeCompare(a.done)).slice(0, 200).map(L => `<tr>
           <td style="white-space:nowrap;">${fmtDate(L.done)}</td>
           <td><button type="button" class="btn-text" data-open="${xe(L.o.id)}">${xe(L.o.article || L.o.sku)}</button><div class="cell-sub mono">${xe(L.o.sku)}</div></td>
           <td>${plCustHtml(L)}</td>
           <td><span class="mono">${xe(L.o.so)}</span><div class="cell-sub">${xe(L.o.po)}${sel.fullPos.includes(L.o.po) ? ' · <b>PO complete</b>' : ''}</div></td>
           <td class="num">${L.qty}</td><td>${L.F ? fmtDate(L.F) + (L.done > L.F ? `<div class="cell-sub" style="color:var(--critical)">${dDiff(L.done, L.F)} d late</div>` : '') : '—'}</td>
-          ${money ? `<td class="num">${fmtRupees(Math.round(L.v.cp))}</td><td class="num">${L.v.stock ? '<span class="cell-sub">stock order</span>' : fmtRupees(Math.round(L.v.flush))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+          ${money ? `<td class="num">${fmtRupees(Math.round(L.v.cp))}</td><td class="num">${L.v.stock ? '<span class="cell-sub">stock order</span>' : fmtRupees(Math.round(L.v.val))}</td><td class="num">${L.v.stock ? '—' : fmtRupees(Math.round(L.v.flush))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
         : '<div class="card empty-note" style="padding:16px;">Nothing completed in this month.</div>'}`;
     }
 
@@ -17822,7 +17854,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const people = USERS.filter(u => u.role !== 'admin').sort((a, b) => String(a.name).localeCompare(String(b.name)));
       return `<div class="card action-card" style="margin-top:16px;">
         <div class="ac-title">Planning values: who sees money in Order Planning</div>
-        <div class="cell-sub" style="max-width:820px;">Ticked people see PO value to MFPL and flush out values in Order Planning › Month forecast and Achieved. Admins always see them. Everyone else who can open Order Planning sees pieces and counts only. This hides the figures on screen; it is not a security lock, because the order data file itself carries the costs.</div>
+        <div class="cell-sub" style="max-width:820px;">Ticked people see PO value to MFPL, order value and flush out amounts in Order Planning › Month forecast and Achieved. Admins always see them. Everyone else who can open Order Planning sees pieces and counts only. This hides the figures on screen; it is not a security lock, because the order data file itself carries the costs.</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px 16px;margin-top:10px;">${people.map(u => `<label style="display:flex;gap:8px;align-items:center;font-size:13.5px;"><input type="checkbox" data-pv="${xe(u.id)}" ${d.includes(u.id) ? 'checked' : ''} style="width:auto;margin:0;"> <span>${xe(u.name)} <span class="cell-sub">${xe((ROLES[u.role] || {}).label || u.role)}</span></span></label>`).join('') || '<span class="cell-sub">No users yet.</span>'}</div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:12px;"><button type="button" class="btn btn-primary btn-sm" id="pvSave">Save</button><span class="cell-sub">${xe(state.pvMsg || (v.changedBy ? 'Last changed by ' + v.changedBy + ' on ' + fmtDT(v.changedAt) : ''))}</span></div>
       </div>`;
@@ -17868,7 +17900,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       }).filter(Boolean);
       const fits = pos.filter(p => !p.nBlock && p.left <= hz).sort((a, b) => a.left - b.left || a.m.qty - b.m.qty || (a.F || '9999').localeCompare(b.F || '9999'));
       const almost = pos.filter(p => p.nBlock && p.left <= hz).sort((a, b) => a.nBlock - b.nBlock || a.left - b.left);
-      const th = money ? '<th class="num">PO value</th><th class="num">Flush out</th>' : '';
+      const th = money ? '<th class="num">PO value</th><th class="num">Order value</th><th class="num">Flush out</th>' : '';
       const row = p => `<tr class="clickable" data-pl-goso="${xe(p.so)}">
         <td><span class="mono">${xe(p.po)}</span><div class="cell-sub">SO ${xe(p.so)}</div></td>
         <td>${xe(p.customer)}${p.stock ? '<div class="cell-sub">Stock order</div>' : ''}</td>
@@ -17877,7 +17909,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
         <td class="num">${p.left} d</td>
         <td>${p.F ? fmtDate(p.F) + (p.slack < 0 ? `<div class="cell-sub" style="color:var(--critical)">${-p.slack} d late</div>` : '') : '—'}</td>
         <td>${p.nBlock ? Object.keys(p.blocks).map(t => `<div class="cell-sub" style="color:var(--critical)">${p.blocks[t]} × ${t}</div>`).join('') : '<span class="pill good"><span class="dot"></span>clear</span>'}</td>
-        ${money ? `<td class="num">${plL(p.m.cp)}</td><td class="num">${p.stock ? '—' : plL(p.m.flush)}</td>` : ''}</tr>`;
+        ${money ? `<td class="num">${plL(p.m.cp)}</td><td class="num">${p.stock ? '—' : plL(p.m.val)}</td><td class="num">${p.stock ? '—' : plL(p.m.flush)}</td>` : ''}</tr>`;
       const tbl = rows => rows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>PO</th><th>Customer</th><th class="num">Lines left</th><th>Where they are</th><th class="num">Work left</th><th>Factory date</th><th>Blockers</th>${th}</tr></thead><tbody>${rows.slice(0, 100).map(row).join('')}</tbody></table></div>${rows.length > 100 ? '<div class="cell-sub" style="margin-top:6px;">First 100 shown.</div>' : ''}`
         : '<div class="card empty-note" style="padding:16px;">None.</div>';
       const sum = rs => rs.reduce((a, p) => a + p.m.qty, 0);

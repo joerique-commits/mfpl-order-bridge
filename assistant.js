@@ -393,24 +393,24 @@ var REPORTS = [
       var idx = call('xCatIndex'), disp = dispatchedSos(), per = {};
       idx.byLine.forEach(function(r){ var a = per[r.o.so] = per[r.o.so] || { lines:0, notReady:0, worst:'' }; a.lines++; if (!r.packed && r.c !== 'C1'){ a.notReady++; if (!a.worst || CORD.indexOf(r.c) > CORD.indexOf(a.worst)) a.worst = r.c; } });
       var rows = heads().filter(function(h){ return (call('poStatusOf', h) || {}).key === 'full' && (+h.value || 0) - (disp[h.so] || 0) > 0.5; }).map(function(h){ var a = per[h.so] || { lines:0, notReady:0, worst:'' };
-        return { so:h.so, customer:h.customer, city:h.city, lines:a.lines, notReady:a.notReady, cat:a.lines ? (a.notReady ? { t:idx.soCat[h.so] || a.worst, cls:catCls(idx.soCat[h.so] || a.worst) } : { t:'Ready', cls:'good' }) : { t:'No factory line', cls:'' }, bal:Math.max(0, (+h.total || 0) - (+h.collected || 0)), rem:Math.max(0, (+h.value || 0) - (disp[h.so] || 0)) }; })
+        return { so:h.so, customer:h.customer, city:h.city, lines:a.lines, notReady:a.notReady, cat:a.lines ? (a.notReady ? { t:idx.soCat[h.so] || a.worst, cls:catCls(idx.soCat[h.so] || a.worst) } : { t:'Ready', cls:'good' }) : { t:'No factory line', cls:'' }, bal:Math.max(0, (+h.total || 0) - (+h.collected || 0)), val:+h.value || 0 }; })
         .sort(function(a, b){ return a.notReady - b.notReady || b.bal - a.bal || a.so.localeCompare(b.so); });
       rows.forEach(function(x, i){ x.rank = i + 1; });
-      return { cols:[{ k:'rank', label:'#', kind:'num' }, { k:'so', label:'SO', kind:'so' }, { k:'customer', label:'Customer' }, { k:'city', label:'Site' }, { k:'lines', label:'Factory lines', kind:'num' }, { k:'notReady', label:'Not ready', kind:'num' }, { k:'cat', label:'Worst line', kind:'pill' }, { k:'bal', label:'Balance collectible (with GST)', kind:'money' }, { k:'rem', label:'Still to dispatch (before GST)', kind:'money' }], rows:rows, total:['bal', 'rem'],
+      return { cols:[{ k:'rank', label:'#', kind:'num' }, { k:'so', label:'SO', kind:'so' }, { k:'customer', label:'Customer' }, { k:'city', label:'Site' }, { k:'lines', label:'Factory lines', kind:'num' }, { k:'notReady', label:'Not ready', kind:'num' }, { k:'cat', label:'Worst line', kind:'pill' }, { k:'bal', label:'Flush out amount (with GST)', kind:'money' }, { k:'val', label:'Order value (before GST)', kind:'money' }], rows:rows, total:['bal', 'val'],
         summary:rows.length + ' fully raised sales orders with something still to dispatch; ' + rows.filter(function(x){ return !x.notReady; }).length + ' have no factory line waiting',
-        note:'Ready means the line is C1 or packed. Ties go to the larger balance collectible. Sales orders with no factory line (bought-in items) count as nothing waiting; check their stock before promising a date.' };
+        note:'Ready means the line is C1 or packed. Ties go to the larger flush out amount, which is what the client still has to pay. Sales orders with no factory line (bought-in items) count as nothing waiting; check their stock before promising a date.' };
     } },
-  { id:'flushweek', team:'Supply', title:'Flushout value by week', sub:'Value expected to flush out each week, from dispatch bookings and factory dates.',
+  { id:'flushweek', team:'Supply', title:'Flush out amount by week', sub:'What clients still have to pay, by the week it should come in, from dispatch bookings and factory dates.',
     can:function(){ return (g('state') || {}).role === 'admin' && can('flushout'); },
     build:function(o){
       var pr = call('xProjCompute') || { items:[], today:today() }, w0 = monday(pr.today), it = pr.items.filter(function(i){ return i.kind === 'flush'; });
       var keyOf = function(i){ return !i.date ? 'No date yet' : i.overdue ? 'Overdue (due now)' : 'Week of ' + fmtD(monday(i.date)); }, ord = function(i){ return !i.date ? '9999' : i.overdue ? '0000' : monday(i.date); };
       if (o.drill != null){ var rs = it.filter(function(i){ return keyOf(i) === o.drill; }).sort(function(a, b){ return b.amount - a.amount; }).map(function(i){ return { so:i.so, customer:headOf(i.so).customer || '', po:i.po, date:i.date || '', amount:i.amount, basis:i.basis }; });
-        return { crumb:o.drill, cols:[{ k:'so', label:'SO', kind:'so' }, { k:'customer', label:'Customer' }, { k:'po', label:'PO(s)' }, { k:'date', label:'Expected', kind:'date' }, { k:'amount', label:'Flushout value (before GST)', kind:'money' }, { k:'basis', label:'Based on' }], rows:rs, total:['amount'] }; }
+        return { crumb:o.drill, cols:[{ k:'so', label:'SO', kind:'so' }, { k:'customer', label:'Customer' }, { k:'po', label:'PO(s)' }, { k:'date', label:'Expected', kind:'date' }, { k:'amount', label:'Flush out amount (with GST)', kind:'money' }, { k:'basis', label:'Based on' }], rows:rs, total:['amount'] }; }
       var G = {}; it.forEach(function(i){ var k = keyOf(i), a = G[k] = G[k] || { group:k, _o:ord(i), _drill:k, sos:{}, amount:0 }; a.sos[i.so] = 1; a.amount += i.amount; });
       var rows = Object.keys(G).map(function(k){ G[k].n = Object.keys(G[k].sos).length; return G[k]; }).sort(function(a, b){ return a._o.localeCompare(b._o); });
-      return { cols:[{ k:'group', label:'Week', kind:'drill' }, { k:'n', label:'Sales orders', kind:'num' }, { k:'amount', label:'Flushout value (before GST)', kind:'money' }], rows:rows, total:['amount'],
-        note:'Same figures as Flush Out Tracker › Projection Analysis: value still to dispatch, dated by the dispatch booking, or the factory date plus 5 working days. A line with neither falls under "No date yet". Click a row for its sales orders.' };
+      return { cols:[{ k:'group', label:'Week', kind:'drill' }, { k:'n', label:'Sales orders', kind:'num' }, { k:'amount', label:'Flush out amount (with GST)', kind:'money' }], rows:rows, total:['amount'],
+        note:'Same figures as Flush Out Tracker › Projection Analysis: what clients still have to pay, dated by the dispatch booking, or the factory date plus 5 working days. A line with neither falls under "No date yet". Click a row for its sales orders.' };
     } },
   { id:'nodate', team:'Factory and Supply', title:'Waiting for a factory date', sub:'Open factory lines where no factory date has been agreed, oldest PO first.',
     colsHint:'po (PO), poDate (PO date), waiting (Days since the PO), so (SO), customer (Customer), article (Article), qty (Qty), site (Site), clientDate (Client date), readiness (Readiness)',
@@ -631,7 +631,7 @@ var QCOL = [
   { k:'revision', label:'SO revision', need:'sorevision', vals:['none', 'open', 'done'] },
   { k:'soValue', label:'SO value before GST', kind:'money', need:'flushout' },
   { k:'soCollected', label:'SO collected before GST', kind:'money', need:'flushout' },
-  { k:'soBalance', label:'SO balance with GST', kind:'money', need:'flushout' },
+  { k:'soBalance', label:'SO balance with GST (flush out amount)', kind:'money', need:'flushout' },
   { k:'notes', label:'Notes and remarks', text:true },
 ];
 var CCOL = [
