@@ -11204,6 +11204,7 @@ function lmStatus(b){
   return P('neutral', b.installRequired ? 'Delivered & installed' : 'Delivered');
 }
 const lmVisible = b => isSupplyRole() || (b.status !== 'requested' && b.status !== 'rejected');
+const lmTabVisible = b => lmVisible(b) || (state.role === 'sales' && b.status === 'requested');   // 28 Dec (JK): any sales user can change a waiting request; Logbook and Calendar stay approved only
 const lmItemsText = b => (b.items || []).filter(i => +i.qty > 0).map(i => `${xe(i.article)} <span class="cell-sub">(${xe(i.sku)}) × ${i.qty}${i.soQty && i.soQty !== i.qty ? ' of ' + i.soQty : ''}</span>${i.reason ? `<div class="cell-sub">Not flagged by the factory — ${xe(i.reason)}</div>` : ''}`).join('<br>') + (b.otherItems ? `<div class="cell-sub">Also: ${xe(b.otherItems)}</div>` : '');
 
 // ---------------------------------------------------------------- document reading (SO/PI copy and POD)
@@ -11760,13 +11761,13 @@ function lmTable(rows, withType, actions, empty){
 }
 renderLastMileBookingTab = function(type){
   const canRequest = ['sales','supply','admin'].includes(state.role) && canEditSection('slots', state.role);
-  const rows = SLOT_BOOKINGS.filter(b => b.type === type && lmVisible(b)).slice().sort((a, b) => a.date.localeCompare(b.date));
-  const mine = SLOT_BOOKINGS.filter(b => b.type === type && !lmVisible(b) && isMine(b, 'bookedBy'));
+  const rows = SLOT_BOOKINGS.filter(b => b.type === type && lmTabVisible(b)).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const mine = SLOT_BOOKINGS.filter(b => b.type === type && b.status === 'rejected' && !lmTabVisible(b) && isMine(b, 'bookedBy'));
   const lab = lastMileTypeLabel(type);
   return `${canRequest ? (type === 'dispatch' ? renderDispatchForm() : renderInstallForm()) : ''}
-    ${mine.length ? `<div class="cell-sub" style="margin-top:10px;">You have ${mine.filter(b => b.status === 'requested').length} ${lab.toLowerCase()} request(s) awaiting supply approval${mine.some(b => b.status === 'rejected') ? ` and ${mine.filter(b => b.status === 'rejected').length} not approved` : ''}.</div>` : ''}
-    <div class="group-label">${lab} bookings${isSupplyRole() ? '' : ' <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— approved only</span>'}</div>
-    ${lmTable(rows, false, isSupplyRole(), `No ${lab.toLowerCase()} bookings${isSupplyRole() ? '' : ' approved'} yet.`)}`;
+    ${mine.length ? `<div class="cell-sub" style="margin-top:10px;">Supply did not approve ${mine.length} of your ${lab.toLowerCase()} request(s).</div>` : ''}
+    <div class="group-label">${lab} bookings${isSupplyRole() ? '' : ` <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— ${state.role === 'sales' ? 'approved, and requests waiting for supply' : 'approved only'}</span>`}</div>
+    ${lmTable(rows, false, isSupplyRole(), `No ${lab.toLowerCase()} bookings${isSupplyRole() || state.role === 'sales' ? '' : ' approved'} yet.`)}`;
 };
 renderLastMileRow = (b, isSupply) => lmRowHtml(b, false, isSupply);
 // ---- Logbook with the Dispatch Day details (8 Dec, JK). One column per field, Status last; the box keeps its size and scrolls
@@ -12090,7 +12091,7 @@ extraWiring.push(() => {
       vendor:'', trackingLink:'', transportPocName:'', transportPocPhone:'', bookedBy:actingUserName(), byKey:userKey(), bookedByRole:state.role, bookedAt:nowIso(), status:'requested', pod:null };
     SLOT_BOOKINGS.unshift(b);
     state.xLm2[type] = null; const g = lmForm(type); g.so = f.so; lmPrefill(g, false);
-    state.xLmErr[type] = { msg:`Request ${b.id} sent to supply. It appears in the bookings list once supply approves it.`, ok:true };
+    state.xLmErr[type] = { msg:`Request ${b.id} sent to supply for approval. It is in the bookings list below.`, ok:true };
     renderAll();
   }));
   // supply: approve / reject / dispatched / delivered / installed / cancel
@@ -14088,7 +14089,7 @@ function ddNeedsMe(r){
   return any && (sales || acc || sup || appr);
 }
 function ddEligible(){
-  return SLOT_BOOKINGS.filter(b => b.type === 'dispatch' && (b.status === 'confirmed' || (b.status === 'requested' && (isSupplyRole() || isMine(b, 'bookedBy')))) && !ddFor(b.id))
+  return SLOT_BOOKINGS.filter(b => b.type === 'dispatch' && ['confirmed', 'requested'].includes(b.status) && !ddFor(b.id))   // 28 Dec (JK): any sales user, not only who booked it
     .slice().sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 }
 function ddTransportPos(so){ return uniqA(X.poLines.filter(l => (l.linkSo || l.so) === so && FREIGHT_SVC.test(l.name || '')).map(l => l.po)); }
@@ -14304,7 +14305,7 @@ inboxItems = (o => function(){
     if (is('accounts') && !r.override && !ddNoPay(r) && p.status === 'submitted') add({ id:'dd-pay-' + r.id + '-' + p.submittedAt, title:`Confirm the balance payment for ${r.so}`, detail:`${nm} · ${fmtRupees(ddPaid(r))} received · dispatch ${fmtDate(r.snap.date)}`, when:p.submittedAt, nav:go(r) });
     if (is('accounts') && !r.override && ddHasShort(r) && ddApprOk(r) && !r.approval.validatedAt) add({ id:'dd-val-' + r.id + '-' + r.approval.token, title:`Validate the COO / Director approval for ${r.so}`, detail:`${nm} · ${fmtRupees(r.approval.amount)} unpaid approved by ${r.approval.by}`, when:r.approval.at, nav:go(r) });
     if (is('accounts') && ddPayCleared(r) && ddSupplyDone(r) && !ddAccDone(r)) add({ id:'dd-inv-' + r.id, title:`Enter the invoice and e-way bill for ${r.so}`, detail:`${nm} · dispatch ${fmtDate(r.snap.date)} · sheet ${r.supply.sheetNo}`, when:r.supply.at, nav:go(r) });
-    if (is('sales') && !r.override && (isA || r.byKey === userKey() || xIsMe(r.createdBy))){
+    if (is('sales') && !r.override){   // 28 Dec (JK): all sales users, so a check doesn't wait for the person who started it
       if (p.status === 'sent_back') add({ id:'dd-back-' + r.id + '-' + p.at, title:`Accounts sent back the payment for ${r.so}`, detail:`${nm} · ${p.note || ''}`, when:p.at, nav:go(r) });
       if (ddHasShort(r) && r.approval && r.approval.decision === 'rejected') add({ id:'dd-rej-' + r.id + '-' + r.approval.token, title:`Dispatch without full payment rejected for ${r.so}`, detail:`${r.approval.by}: ${r.approval.comments || ''}`, when:r.approval.at, nav:go(r) });
       if (ddHasShort(r) && ddApprExpired(r)) add({ id:'dd-exp-' + r.id + '-' + r.approval.token, title:`The approval link for ${r.so} expired`, detail:`${nm} · create a new link`, when:r.approval.expiresAt, nav:go(r) });
