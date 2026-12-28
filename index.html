@@ -19874,7 +19874,7 @@ window.__xsz = { szMeasure, szResult, szLog, SZ };
 // most once an hour). Admins get a warning on the Dashboard before the limit is reached.
 const EO = { d:null, busy:false, err:'', at:0, msg:'', bad:false, arm:false };
 const EO_PLAN = { free:'Free', pro:'Pro' };
-const EO_WARN = 0.7, EO_BAD = 0.9, EO_PACE = 0.8;   // used so far / used so far / month end at this pace
+const EO_WARN = 0.7, EO_BAD = 0.9, EO_PACE = 0.8, EO_SOON = 5;   // used so far / used so far / month end at this pace / days until the limit
 const EO_FREE = [65000, 97000];                     // ms a day: under the first the free plan (3 million a month) fits with room, over the second it doesn't
 const eoN = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + ' million' : Math.round(n).toLocaleString('en-IN');
 const eoPct = v => v > 0 && v < 0.01 ? '<1%' : Math.round(v * 100) + '%';
@@ -19898,14 +19898,16 @@ function eoRead(d, now){
   const pace = i => full.reduce((a, x) => a + x[i], 0) / 7, left = Math.max(0, Date.parse(d.to) - Date.parse(d.at)) / 864e5;
   const row = (k, i, label) => { const used = d.used[k], lim = d.limit[k], day = pace(i), end = used + day * left, toLimit = day > 0 ? (lim - used) / day : Infinity;
     return { k, label, used, lim, day, end, hit: end >= lim && used < lim ? new Date(Date.parse(d.at) + toLimit * 864e5).toISOString() : '',
-      lv: used >= lim * EO_BAD || end >= lim ? 'bad' : used >= lim * EO_WARN || end >= lim * EO_PACE ? 'warn' : 'ok' }; };
+      lv: used >= lim * EO_BAD || (end >= lim && toLimit <= EO_SOON) ? 'bad' : used >= lim * EO_WARN || end >= lim * EO_PACE ? 'warn' : 'ok' }; };
+  const fl = pace(0) < EO_FREE[0] ? 'ok' : pace(0) <= EO_FREE[1] ? 'warn' : 'bad';   // would the free plan do at this pace
   const rows = [row('cpu', 0, 'Processor time'), row('req', 1, 'Requests')], why = [], old = (now - Date.parse(d.at)) / 864e5;
   let lv = rows.some(r => r.lv === 'bad') ? 'bad' : rows.some(r => r.lv === 'warn') ? 'warn' : 'ok';
   const up = t => { why.push(t); if (lv === 'ok') lv = 'warn'; };
   if (d.ends && Date.parse(d.ends) < now) up(`The ${EO_PLAN[d.plan]} plan was due to end on ${eoT(d.ends)}. Check the plan in EdgeOne and update it here, or this limit may be wrong.`);
-  else if (d.ends && Date.parse(d.ends) - now < 7 * 864e5) up(`The ${EO_PLAN[d.plan]} plan ends on ${eoT(d.ends)}. Decide whether to pay for another month.`);
+  else if (d.plan !== 'free' && d.ends && Date.parse(d.ends) - now < 10 * 864e5) up(`${EO_PLAN[d.plan]} ends on ${eoT(d.ends)}. ` + (fl === 'ok' ? 'Usage fits the free plan, so let it end.' : fl === 'warn' ? 'The free plan would be a tight fit. Go back to it only if you can watch this closely.' : 'Usage is too high for the free plan. Pay for one more month, without auto-renew.'));
+  else if (d.plan === 'free' && rows.some(r => r.end >= r.lim)) why.push(lv === 'bad' ? 'Pay for one month of Pro now, without auto-renew, or EdgeOne will switch Order Bridge off.' : 'No need to pay yet. This turns to Act now when the limit is 5 days away or 90% is used.');
   if (old > 2) up(`These figures are ${Math.floor(old)} days old. ${d.err || ''}`);
-  return { lv, rows, why, avg:pace(0) };
+  return { lv, rows, why, avg:pace(0), fl };
 }
 const eoPill = lv => lv === 'off' ? sP('neutral', 'Not connected') : lv === 'none' ? sP('neutral', 'No figures yet') : szPill(lv);
 function eoChart(d){
@@ -19929,7 +19931,11 @@ function eoCard(){
   const rows = (R.rows || []).map(r => `<tr><td><b>${r.label}</b></td><td style="white-space:nowrap;">${eoN(r.used)} <span class="cell-sub">of ${eoN(r.lim)}${r.k === 'cpu' ? ' ms' : ''}</span>
       <div style="height:6px;border-radius:3px;background:var(--line);margin-top:4px;min-width:120px;"><div style="height:6px;border-radius:3px;width:${Math.min(100, r.used / r.lim * 100).toFixed(1)}%;background:${tone(r.lv)};"></div></div><div class="cell-sub">${eoPct(r.used / r.lim)} used</div></td>
       <td>${szPill(r.lv)}</td><td>${eoN(r.day)}<div class="cell-sub">a day, last 7 full days</div></td><td>${eoPct(r.end / r.lim)} of the limit<div class="cell-sub">${r.used >= r.lim ? 'Limit already passed' : r.hit ? `<b>Reaches the limit about ${eoT(r.hit).replace(/,.*/, '')}</b>` : 'Stays under the limit'}</div></td></tr>`).join('');
-  const fit = R.avg == null || !on ? '' : R.avg < EO_FREE[0] ? 'The free plan would fit at this pace, with room to spare.' : R.avg <= EO_FREE[1] ? 'The free plan would be risky at this pace: a few busy weeks could switch the site off.' : 'The free plan would not be enough at this pace.';
+  // On a paid plan: what a full month at this pace would be on the free plan, so there is time to get under it
+  const fm = (R.avg || 0) * 31, fit = R.avg == null || !on || d.plan === 'free' ? '' : `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;" id="xEoFree"><b>Would the free plan be enough?</b> ${R.fl === 'ok' ? sP('good', 'Yes') : R.fl === 'warn' ? sP('warn', 'Tight') : sP('critical', 'Not yet')}
+      <div style="margin-top:4px;">A month at this pace is ${eoN(fm)} ms, ${eoPct(fm / 3e6)} of the free 3 million.</div>
+      <div style="height:6px;border-radius:3px;background:var(--line);margin-top:4px;max-width:420px;"><div style="height:6px;border-radius:3px;width:${Math.min(100, fm / 3e4).toFixed(1)}%;background:${tone(R.fl)};"></div></div>
+      <div class="cell-sub" style="margin-top:4px;">${R.fl === 'ok' ? 'It fits, with room for busy days.' : `To fit with room for busy days, the average needs to be under 65,000 a day. It is ${Math.round(R.avg).toLocaleString('en-IN')}.`}</div></div>`;
   const steps = `<ol class="cell-sub" style="margin:6px 0 8px 18px;padding:0;line-height:1.6;">
       <li>In the Tencent Cloud console, open <b>Cloud Access Management › Policies</b> and create a custom policy by syntax. Paste this: <code style="user-select:all;overflow-wrap:anywhere;">{"version":"2.0","statement":[{"effect":"allow","action":["teo:DescribeBillingData"],"resource":["*"]}]}</code></li>
       <li>Under <b>Users</b>, create a sub-user with programmatic access only, and give it just that policy.</li>
@@ -19943,7 +19949,7 @@ function eoCard(){
     <div class="cell-sub" style="margin:2px 0 8px;">${EO_PLAN[d.plan]} plan month: ${eoT(d.from)} to ${eoT(d.to)}. Over the limit, ${over} ${d.at ? `Figures from EdgeOne, read ${eoT(d.at)}. They can run a little behind.` : ''}</div>
     ${d.err ? `<div class="scan-error" style="margin-bottom:8px;">${xe(d.err)}</div>` : ''}${R.why.map(w => `<div class="part-po-note" style="margin-bottom:8px;">${xe(w)}</div>`).join('')}
     ${rows ? `<div class="table-wrap"><table class="grid-table"><thead><tr><th>Limit</th><th>Used this month</th><th>Status</th><th>Pace</th><th>Month end at this pace</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="cell-sub" style="margin-top:6px;">${fit}</div>${eoChart(d)}` : ''}
+    ${fit}${eoChart(d)}` : ''}
     <details style="margin-top:8px;"><summary class="cell-sub">Plan and key</summary>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;"><label class="cell-sub">Plan<br><select id="eoPlan">${Object.entries(EO_PLAN).map(([k, l]) => `<option value="${k}" ${d.plan === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="cell-sub">Plan month started (India time)<br><input type="datetime-local" id="eoStart" value="${eoLocal(d.start)}"></label><label class="cell-sub">Plan ends (leave empty if it renews)<br><input type="datetime-local" id="eoEnds" value="${eoLocal(d.ends)}"></label>
