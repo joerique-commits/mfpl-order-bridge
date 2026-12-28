@@ -410,7 +410,7 @@ var REPORTS = [
       var G = {}; it.forEach(function(i){ var k = keyOf(i), a = G[k] = G[k] || { group:k, _o:ord(i), _drill:k, sos:{}, amount:0 }; a.sos[i.so] = 1; a.amount += i.amount; });
       var rows = Object.keys(G).map(function(k){ G[k].n = Object.keys(G[k].sos).length; return G[k]; }).sort(function(a, b){ return a._o.localeCompare(b._o); });
       return { cols:[{ k:'group', label:'Week', kind:'drill' }, { k:'n', label:'Sales orders', kind:'num' }, { k:'amount', label:'Flush out amount (with GST)', kind:'money' }], rows:rows, total:['amount'],
-        note:'Same figures as Flush Out Tracker › Projection Analysis: what clients still have to pay, all of it at the order\'s first dispatch: the first dispatch booking, or the first factory date plus 5 working days. An order with neither falls under "No date yet", and one whose first dispatch has already left is overdue. Click a row for its sales orders.' };
+        note:'Same figures as Flush Out Tracker › Projection Analysis: what clients still have to pay, as one amount per order: at its first dispatch booking, or its last factory date plus 5 working days once every item is on a PO and dated. Until then the whole order falls under "No date yet". One whose first dispatch has already left is overdue. Click a row for its sales orders.' };
     } },
   { id:'nodate', team:'Factory and Supply', title:'Waiting for a factory date', sub:'Open factory lines where no factory date has been agreed, oldest PO first.',
     colsHint:'po (PO), poDate (PO date), waiting (Days since the PO), so (SO), customer (Customer), article (Article), qty (Qty), site (Site), clientDate (Client date), readiness (Readiness)',
