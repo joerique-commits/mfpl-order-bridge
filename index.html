@@ -19868,6 +19868,109 @@ extraWiring.push(() => {
 });
 window.__xsz = { szMeasure, szResult, szLog, SZ };
 
+// ================================================================ 28 Dec 2026 (JK): Admin › Usage › EdgeOne limit
+// On 23 Dec the hosting plan's monthly processor time ran out and EdgeOne switched the site off. This card shows how much
+// of the month is used, the pace, and where the month will end, from EdgeOne's own figures (/api/admin/edgeone, read at
+// most once an hour). Admins get a warning on the Dashboard before the limit is reached.
+const EO = { d:null, busy:false, err:'', at:0, msg:'', bad:false, arm:false };
+const EO_PLAN = { free:'Free', pro:'Pro' };
+const EO_WARN = 0.7, EO_BAD = 0.9, EO_PACE = 0.8;   // used so far / used so far / month end at this pace
+const EO_FREE = [65000, 97000];                     // ms a day: under the first the free plan (3 million a month) fits with room, over the second it doesn't
+const eoN = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + ' million' : Math.round(n).toLocaleString('en-IN');
+const eoPct = v => v > 0 && v < 0.01 ? '<1%' : Math.round(v * 100) + '%';
+const eoT = iso => iso ? new Date(iso).toLocaleString('en-IN', { timeZone:'Asia/Kolkata', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' }) : '—';
+const eoLocal = iso => iso ? new Date(Date.parse(iso) + 330 * 60e3).toISOString().slice(0, 16) : '';   // for datetime-local boxes, India time
+function eoLoad(force, body){
+  if (EO.busy || state.role !== 'admin' || !window.__OB || !window.__OB.api) return;
+  EO.busy = true; EO.err = '';
+  window.__OB.api('/api/admin/edgeone' + (force && !body ? '?fresh=1' : ''), body ? { body } : { cache:'no-store' })
+    .then(r => { EO.d = r; if (body){ EO.msg = body.action === 'key' ? (r.err ? 'Key saved, but it isn’t working yet.' : 'Connected.') : body.action === 'plan' ? 'Plan saved.' : 'Key removed.'; EO.bad = !!r.err && body.action === 'key'; } },
+      e => { if (body){ EO.msg = e.message || 'Couldn’t save.'; EO.bad = true; } else EO.err = e.message || 'Couldn’t read the usage.'; })
+    .then(() => { EO.busy = false; EO.at = Date.now(); if (state.module === 'dashboard' || state.xAdminView === 'usage') renderAll(); });
+}
+// What the figures mean. lv: ok | warn | bad | off (not connected) | none (connected, nothing read yet)
+function eoRead(d, now){
+  if (!d || !d.on) return { lv:'off', why:[] };
+  if (!d.at) return { lv:'none', why:[] };
+  now = now || Date.now();
+  const today = new Date(Date.parse(d.at) + 330 * 60e3).toISOString().slice(0, 10), back = n => new Date(Date.parse(today) - n * 864e5).toISOString().slice(0, 10);
+  const full = [7, 6, 5, 4, 3, 2, 1].map(n => (d.days || {})[back(n)] || [0, 0]);
+  const pace = i => full.reduce((a, x) => a + x[i], 0) / 7, left = Math.max(0, Date.parse(d.to) - Date.parse(d.at)) / 864e5;
+  const row = (k, i, label) => { const used = d.used[k], lim = d.limit[k], day = pace(i), end = used + day * left, toLimit = day > 0 ? (lim - used) / day : Infinity;
+    return { k, label, used, lim, day, end, hit: end >= lim && used < lim ? new Date(Date.parse(d.at) + toLimit * 864e5).toISOString() : '',
+      lv: used >= lim * EO_BAD || end >= lim ? 'bad' : used >= lim * EO_WARN || end >= lim * EO_PACE ? 'warn' : 'ok' }; };
+  const rows = [row('cpu', 0, 'Processor time'), row('req', 1, 'Requests')], why = [], old = (now - Date.parse(d.at)) / 864e5;
+  let lv = rows.some(r => r.lv === 'bad') ? 'bad' : rows.some(r => r.lv === 'warn') ? 'warn' : 'ok';
+  const up = t => { why.push(t); if (lv === 'ok') lv = 'warn'; };
+  if (d.ends && Date.parse(d.ends) < now) up(`The ${EO_PLAN[d.plan]} plan was due to end on ${eoT(d.ends)}. Check the plan in EdgeOne and update it here, or this limit may be wrong.`);
+  else if (d.ends && Date.parse(d.ends) - now < 7 * 864e5) up(`The ${EO_PLAN[d.plan]} plan ends on ${eoT(d.ends)}. Decide whether to pay for another month.`);
+  if (old > 2) up(`These figures are ${Math.floor(old)} days old. ${d.err || ''}`);
+  return { lv, rows, why, avg:pace(0) };
+}
+const eoPill = lv => lv === 'off' ? sP('neutral', 'Not connected') : lv === 'none' ? sP('neutral', 'No figures yet') : szPill(lv);
+function eoChart(d){
+  const today = new Date(Date.parse(d.at) + 330 * 60e3).toISOString().slice(0, 10), ds = [];
+  for (let n = 29; n >= 0; n--) ds.push(new Date(Date.parse(today) - n * 864e5).toISOString().slice(0, 10));
+  const v = ds.map(x => ((d.days || {})[x] || [0, 0])), max = Math.max(1, ...v.map(x => x[0])), W = 600, H = 90, w = W / 30;
+  const lab = x => new Date(x).toLocaleDateString('en-IN', { day:'numeric', month:'short', timeZone:'UTC' });
+  const bars = ds.map((x, i) => { const h = v[i][0] ? Math.max(2, v[i][0] / max * H) : 0, r = Math.min(3, h);
+    return `<g><title>${lab(x)}${i === 29 ? ' (so far)' : ''}: ${Math.round(v[i][0]).toLocaleString('en-IN')} ms, ${v[i][1].toLocaleString('en-IN')} requests</title><rect x="${(i * w).toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${H}" fill="transparent"/>
+      ${h ? `<path d="M${(i * w + 1).toFixed(1)} ${H}V${(H - h + r).toFixed(1)}q0 -${r} ${r} -${r}h${(w - 2 - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}V${H}z" fill="var(--accent)" ${i === 29 ? 'opacity=".5"' : ''}/>` : ''}</g>`; }).join('');
+  return `<div style="margin-top:12px;"><div class="cell-sub">Processor time per day, last 30 days. Highest: ${Math.round(max).toLocaleString('en-IN')} ms</div>
+    <svg viewBox="0 0 ${W} ${H + 1}" preserveAspectRatio="none" role="img" aria-label="Processor time per day, last 30 days" style="width:100%;height:90px;display:block;margin-top:4px;">${bars}<path d="M0 ${H + .5}H${W}" stroke="var(--line-strong)" vector-effect="non-scaling-stroke"/></svg>
+    <div class="cell-sub" style="display:flex;justify-content:space-between;"><span>${lab(ds[0])}</span><span>${lab(ds[15])}</span><span>Today so far</span></div>
+    <details style="margin-top:6px;"><summary class="cell-sub">Figures by day</summary><div class="table-wrap" style="margin-top:6px;"><table class="grid-table"><thead><tr><th>Day</th><th class="num">Processor time (ms)</th><th class="num">Requests</th><th class="num">ms per request</th></tr></thead><tbody>
+      ${ds.map((x, i) => `<tr><td>${lab(x)}</td><td class="num">${Math.round(v[i][0]).toLocaleString('en-IN')}</td><td class="num">${v[i][1].toLocaleString('en-IN')}</td><td class="num">${v[i][1] ? (v[i][0] / v[i][1]).toFixed(1) : '—'}</td></tr>`).reverse().join('')}</tbody></table></div></details></div>`;
+}
+function eoCard(){
+  if (!EO.busy && (!EO.at || Date.now() - EO.at > 60 * 60e3)) setTimeout(() => eoLoad(false), 0);
+  const d = EO.d, R = eoRead(d), on = !!(d && d.on), tone = lv => lv === 'bad' ? 'var(--critical)' : lv === 'warn' ? 'var(--warn)' : 'var(--good)';
+  const over = d && d.plan === 'free' ? 'EdgeOne switches Order Bridge off until the next month starts.' : 'EdgeOne bills the extra use.';
+  const rows = (R.rows || []).map(r => `<tr><td><b>${r.label}</b></td><td style="white-space:nowrap;">${eoN(r.used)} <span class="cell-sub">of ${eoN(r.lim)}${r.k === 'cpu' ? ' ms' : ''}</span>
+      <div style="height:6px;border-radius:3px;background:var(--line);margin-top:4px;min-width:120px;"><div style="height:6px;border-radius:3px;width:${Math.min(100, r.used / r.lim * 100).toFixed(1)}%;background:${tone(r.lv)};"></div></div><div class="cell-sub">${eoPct(r.used / r.lim)} used</div></td>
+      <td>${szPill(r.lv)}</td><td>${eoN(r.day)}<div class="cell-sub">a day, last 7 full days</div></td><td>${eoPct(r.end / r.lim)} of the limit<div class="cell-sub">${r.used >= r.lim ? 'Limit already passed' : r.hit ? `<b>Reaches the limit about ${eoT(r.hit).replace(/,.*/, '')}</b>` : 'Stays under the limit'}</div></td></tr>`).join('');
+  const fit = R.avg == null || !on ? '' : R.avg < EO_FREE[0] ? 'The free plan would fit at this pace, with room to spare.' : R.avg <= EO_FREE[1] ? 'The free plan would be risky at this pace: a few busy weeks could switch the site off.' : 'The free plan would not be enough at this pace.';
+  const steps = `<ol class="cell-sub" style="margin:6px 0 8px 18px;padding:0;line-height:1.6;">
+      <li>In the Tencent Cloud console, open <b>Cloud Access Management › Policies</b> and create a custom policy by syntax. Paste this: <code style="user-select:all;overflow-wrap:anywhere;">{"version":"2.0","statement":[{"effect":"allow","action":["teo:DescribeBillingData"],"resource":["*"]}]}</code></li>
+      <li>Under <b>Users</b>, create a sub-user with programmatic access only, and give it just that policy.</li>
+      <li>Copy its SecretId and SecretKey into the boxes below. It can read usage figures and nothing else. Never use your main account’s key.</li></ol>`;
+  const keyBox = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><input id="eoId" placeholder="SecretId" autocomplete="off" style="flex:1;min-width:200px;"><input id="eoKey" type="password" placeholder="SecretKey" autocomplete="off" style="flex:1;min-width:200px;">
+      <button class="btn btn-primary btn-sm" id="eoSave" ${EO.busy ? 'disabled' : ''}>Save key</button></div>`;
+  return `<div class="card" style="padding:12px 14px;margin-bottom:14px;" id="xEoCard">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;"><div><b>Hosting limit (EdgeOne)</b> ${d ? eoPill(R.lv) : ''}</div>${on ? `<button class="btn btn-ghost btn-sm" id="eoRefresh" ${EO.busy ? 'disabled' : ''}>${EO.busy ? 'Reading…' : 'Check again'}</button>` : ''}</div>
+    ${EO.err ? `<div class="scan-error" style="margin-top:6px;">${xe(EO.err)}</div>` : ''}${EO.msg ? `<div class="${EO.bad ? 'scan-error' : 'cell-sub'}" role="status" style="margin-top:6px;">${xe(EO.msg)}</div>` : ''}
+    ${!d ? '<div class="cell-sub" style="margin-top:6px;">Loading…</div>' : !on ? `<div class="cell-sub" style="margin:4px 0 0;">EdgeOne, which hosts Order Bridge, allows a set amount of processor time a month. When it ran out on 23 Dec the site was switched off. Connect a read-only key once and this card shows how close the limit is.</div>${steps}${keyBox}` : `
+    <div class="cell-sub" style="margin:2px 0 8px;">${EO_PLAN[d.plan]} plan month: ${eoT(d.from)} to ${eoT(d.to)}. Over the limit, ${over} ${d.at ? `Figures from EdgeOne, read ${eoT(d.at)}. They can run a little behind.` : ''}</div>
+    ${d.err ? `<div class="scan-error" style="margin-bottom:8px;">${xe(d.err)}</div>` : ''}${R.why.map(w => `<div class="part-po-note" style="margin-bottom:8px;">${xe(w)}</div>`).join('')}
+    ${rows ? `<div class="table-wrap"><table class="grid-table"><thead><tr><th>Limit</th><th>Used this month</th><th>Status</th><th>Pace</th><th>Month end at this pace</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="cell-sub" style="margin-top:6px;">${fit}</div>${eoChart(d)}` : ''}
+    <details style="margin-top:8px;"><summary class="cell-sub">Plan and key</summary>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;"><label class="cell-sub">Plan<br><select id="eoPlan">${Object.entries(EO_PLAN).map(([k, l]) => `<option value="${k}" ${d.plan === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="cell-sub">Plan month started (India time)<br><input type="datetime-local" id="eoStart" value="${eoLocal(d.start)}"></label><label class="cell-sub">Plan ends (leave empty if it renews)<br><input type="datetime-local" id="eoEnds" value="${eoLocal(d.ends)}"></label>
+        <button class="btn btn-ghost btn-sm" id="eoPlanSave" ${EO.busy ? 'disabled' : ''}>Save plan</button></div>
+      <div class="cell-sub" style="margin-top:10px;">Key ending ${xe(d.idEnd)}, saved by ${xe(d.setBy)} on ${eoT(d.setAt)}. <button class="btn-text" id="eoRemove">${EO.arm ? 'Click again to remove the key' : 'Remove key'}</button></div>
+      <div class="cell-sub" style="margin-top:6px;">To replace it:</div>${keyBox}</details>`}
+  </div>`;
+}
+{ const _ru = renderUsage; renderUsage = function(){ const h = _ru.apply(this, arguments); if (state.role !== 'admin') return h;
+    const i = h.indexOf('</div>'); return i < 0 ? eoCard() + h : h.slice(0, i + 6) + eoCard() + h.slice(i + 6); }; }
+// Dashboard: admins see it before the limit is reached
+{ const _rd = renderDashboard; renderDashboard = function(){ const h = _rd.apply(this, arguments);
+    if (state.role !== 'admin' || !window.__OB || !window.__OB.api) return h;
+    if (!EO.busy && (!EO.at || Date.now() - EO.at > 60 * 60e3)) setTimeout(() => eoLoad(false), 0);
+    const R = eoRead(EO.d); if (R.lv !== 'warn' && R.lv !== 'bad') return h;
+    const say = R.rows.filter(r => r.lv !== 'ok').map(r => `${r.label.toLowerCase()} is at ${eoPct(r.used / r.lim)} of this month’s limit${r.used >= r.lim ? '' : r.hit ? ` and reaches it about ${eoT(r.hit).replace(/,.*/, '')} at this pace` : `, on course for ${eoPct(r.end / r.lim)} by ${eoT(EO.d.to).replace(/,.*/, '')}`}`).concat(R.why.map(xe));
+    return `<div class="card" style="padding:10px 14px;margin-bottom:12px;border-color:${R.lv === 'bad' ? 'var(--critical)' : 'var(--warn)'};" id="xEoDash">${szPill(R.lv)} <b>Hosting limit:</b> ${say.join('. ').replace(/\.\./g, '.')} <button class="btn-text" data-xsz-open="1">See Admin › Usage</button></div>` + h; }; }
+extraWiring.push(() => {
+  const on = (id, f) => { const b = document.getElementById(id); if (b) b.addEventListener('click', f); }, val = id => (document.getElementById(id) || {}).value || '';
+  const go = body => { EO.msg = ''; EO.arm = false; eoLoad(true, body); renderAll(); }, ist = v => v ? v + ':00+05:30' : '';
+  on('eoRefresh', () => { EO.msg = ''; eoLoad(true); renderAll(); });
+  on('eoSave', () => go({ action:'key', id:val('eoId').trim(), key:val('eoKey').trim() }));
+  on('eoRemove', () => { if (!EO.arm){ EO.arm = true; const o = document.querySelector('#eoRemove'); o.textContent = 'Click again to remove the key'; return; } go({ action:'remove' }); });
+  on('eoPlanSave', () => go({ action:'plan', plan:val('eoPlan'), start:ist(val('eoStart')), ends:ist(val('eoEnds')) }));
+});
+window.__xeo = { EO, eoRead, eoCard };
+
 // ================================================================ 25 Nov 2026 (JK): Admin › History
 // The server's own record of every change (see functions/_lib/store.js → logHistory). Admins search it by person, area,
 // SO / PO / job card / record and date, open any record's timeline, and put a record back to an earlier version.

@@ -229,7 +229,7 @@ const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x9
   0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
   0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
 const rotr = (x, n) => (x >>> n) | (x << (32 - n));
-function sha256(m) {
+export function sha256(m) {
   const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
   const l = m.length, n = ((l + 9 + 63) >> 6) << 6, b = new Uint8Array(n); b.set(m); b[l] = 0x80;
   const dv = new DataView(b.buffer), bits = l * 8; dv.setUint32(n - 4, bits >>> 0); dv.setUint32(n - 8, Math.floor(bits / 4294967296));
@@ -248,7 +248,7 @@ function sha256(m) {
   }
   const out = new Uint8Array(32), odv = new DataView(out.buffer); H.forEach((v, j) => odv.setUint32(j * 4, v)); return out;
 }
-function hmac(key, msg) {
+export function hmac(key, msg) {
   if (key.length > 64) key = sha256(key);
   const k = new Uint8Array(64); k.set(key);
   const ip = new Uint8Array(64 + msg.length), op = new Uint8Array(96);
