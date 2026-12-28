@@ -6118,10 +6118,19 @@ function renderFabricDraftTag(d, sku, fabricName, order){
     </div>
   `;
 }
+// The furniture product and customer a furnishings tag is for: what was chosen (or typed) at intake, kept on the tag itself.
+// A PO can have several products, so never take the first order line on the PO: until 28 Dec 2026 the printed sticker did,
+// and showed the wrong product. An old tag with nothing recorded shows the PO's product only when the PO has just one.
+function fabTagFor(e){
+  const lines = ORDERS.filter(x => x.po && x.po === e.po);
+  const arts = [...new Set(lines.map(x => x.article).filter(Boolean))];
+  return { product: e.product || (arts.length === 1 ? arts[0] : ''), customer: e.customer || (lines[0] ? lines[0].customer : '') || '' };
+}
+const fabTagForText = (e, sep) => { const f = fabTagFor(e); return [f.customer, f.product].filter(Boolean).map(jcEsc).join(sep); };
 function renderFabricTagPreview(id){
   const e = FABRIC_ENTRIES.find(x=>x.id===id);
   if (!e) return '';
-  const o = ORDERS.find(x=>x.po===e.po);
+  const f = fabTagFor(e);
   return `
     <div class="fts-tag" style="margin-top:16px;max-width:520px;">
       <div class="fts-tag-top">
@@ -6133,8 +6142,8 @@ function renderFabricTagPreview(id){
           <div class="row"><span class="k">SKU</span><span class="v">${e.sku==='NA'?'Client-supplied':e.sku}</span></div>
           <div class="row"><span class="k">Qty</span><span class="v">${e.qty} ${e.unit}</span></div>
           <div class="row"><span class="k">Furn PO</span><span class="v">${e.po}</span></div>
-          <div class="row"><span class="k">Customer</span><span class="v">${o?o.customer:'—'}</span></div>
-          <div class="row"><span class="k">Product</span><span class="v">${e.product||'—'}</span></div>
+          <div class="row"><span class="k">Customer</span><span class="v">${jcEsc(f.customer||'—')}</span></div>
+          <div class="row"><span class="k">Product</span><span class="v">${jcEsc(f.product||'—')}</span></div>
           <div class="row"><span class="k">Fnsh PO</span><span class="v">${e.furnishingsPo}</span></div>
           <div class="row"><span class="k">Recv'd</span><span class="v">${fmtDate(e.received)}</span></div>
         </div>
@@ -6169,15 +6178,15 @@ function renderFabricDispatch(){
     ${cart.length ? `
     <div class="group-label">Tags in this consignment (${cart.length})</div>
     <div class="cart-list">
-      ${cart.map(e => { const o = ORDERS.find(x=>x.po===e.po); return `
+      ${cart.map(e => `
         <div class="cart-row" style="cursor:default;">
           ${renderQR(e.id)}
           <div style="flex:1;min-width:0;">
             <div class="cell-primary mono">${e.id} — ${e.fabricName}</div>
-            <div class="cell-sub">${o?o.customer+' · '+o.article:e.po} &middot; ${e.qty} ${e.unit}</div>
+            <div class="cell-sub">${fabTagForText(e, ' · ') || e.po} &middot; ${e.qty} ${e.unit}</div>
           </div>
           <button class="btn-text" data-dispatch-cart-remove="${e.id}">Remove</button>
-        </div>`; }).join('')}
+        </div>`).join('')}
     </div>
     <div class="card action-card" style="margin-top:14px;">
       <div class="ac-title">Generate Delivery Challan — ${cart.length} tag${cart.length>1?'s':''}</div>
@@ -6205,13 +6214,12 @@ function renderFabricDispatch(){
         <thead><tr><th></th><th>Tag ID</th><th>Material</th><th>Furniture PO / order</th><th>Furnishings PO</th><th>Qty</th><th>Logged</th></tr></thead>
         <tbody>
           ${pending.map(e => {
-            const o = ORDERS.find(x=>x.po===e.po);
             const already = e.dispatches.length;
             return `<tr>
               <td>${renderQR(e.id)}</td>
               <td class="mono">${e.id}</td>
               <td class="cell-primary">${e.fabricName} <span class="cell-sub">${e.sku}${e.sku==='NA'?' · client-supplied':''}</span></td>
-              <td>${o?o.customer+' · '+o.article:'—'} <span class="cell-sub">${e.po}</span></td>
+              <td>${fabTagForText(e, ' · ') || '—'} <span class="cell-sub">${e.po}</span></td>
               <td class="mono">${e.furnishingsPo}</td>
               <td class="num">${e.qty} ${e.unit}</td>
               <td>${fmtDT(e.addedAt)}${already?`<div class="cell-sub" style="color:var(--warn);">Already dispatched ${already}&times; before</div>`:''}</td>
@@ -6382,7 +6390,7 @@ function printDocument(html, opts){
   setTimeout(() => window.print(), 30);
 }
 function printableTagHtml(e){
-  const o = ORDERS.find(x=>x.po===e.po);
+  const job = fabTagForText(e, ', ');
   return `
     <div class="p-tag">
       <div class="p-qr">${qrSvg(e.id, 9)}</div>
@@ -6391,7 +6399,7 @@ function printableTagHtml(e){
         <div class="p-tag-name">${e.fabricName}${(e.sku!=='NA' && e.sku!==e.fabricName) ? ` <span style="font-weight:400;color:#666;font-size:14px;">(${e.sku})</span>` : ''}</div>
         <table>
           <tr><td>Quantity</td><td>${e.qty} ${e.unit}</td></tr>
-          <tr><td>Furniture PO</td><td>${e.po}${o?` — ${o.customer}, ${o.article}`:''}</td></tr>
+          <tr><td>Furniture PO</td><td>${e.po}${job?` — ${job}`:''}</td></tr>
           <tr><td>Furnishings PO</td><td>${e.furnishingsPo}</td></tr>
           ${e.component ? `<tr><td>Component</td><td>${e.component}</td></tr>` : ''}
           <tr><td>Received</td><td>${e.received ? fmtDate(e.received) : '—'}</td></tr>
@@ -6432,7 +6440,7 @@ function renderFabViewModal(){
   if (m.type === 'tag'){
     const e = FABRIC_ENTRIES.find(x=>x.id===m.id);
     if (!e) return '';
-    const o = ORDERS.find(x=>x.po===e.po);
+    const job = fabTagForText(e, ', ');
     title = e.id; sub = e.fabricName;
     body = `
       <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;">
@@ -6440,7 +6448,7 @@ function renderFabViewModal(){
         <dl class="modal-kv" style="flex:1;min-width:220px;">
           <dt>SKU</dt><dd>${e.sku==='NA'?'Client-supplied':e.sku}</dd>
           <dt>Quantity</dt><dd>${e.qty} ${e.unit}</dd>
-          <dt>Furniture PO</dt><dd>${e.po}${o?` — ${o.customer}, ${o.article}`:''}</dd>
+          <dt>Furniture PO</dt><dd>${e.po}${job?` — ${job}`:''}</dd>
           <dt>Furnishings PO</dt><dd>${e.furnishingsPo}</dd>
           <dt>Component</dt><dd>${e.component || '—'}</dd>
           <dt>Received</dt><dd>${e.received ? fmtDate(e.received) : '—'}</dd>
@@ -8473,8 +8481,8 @@ function wireContentEvents(){
   if (copyTagDetailsBtn) copyTagDetailsBtn.addEventListener('click', () => {
     const e = FABRIC_ENTRIES.find(x=>x.id===state.fabricLastTagId);
     if (!e) return;
-    const o = ORDERS.find(x=>x.po===e.po);
-    const text = [`Tag ${e.id}`,`${e.fabricName}`,`SKU: ${e.sku==='NA'?'Client-supplied':e.sku}`,`Qty: ${e.qty} ${e.unit}`,`Furn PO: ${e.po}`,`Customer: ${o?o.customer:'—'}`,`Product: ${e.product||'—'}`,`Fnsh PO: ${e.furnishingsPo}`,`Recv'd: ${fmtDate(e.received)}`].join('\n');
+    const f = fabTagFor(e);
+    const text = [`Tag ${e.id}`,`${e.fabricName}`,`SKU: ${e.sku==='NA'?'Client-supplied':e.sku}`,`Qty: ${e.qty} ${e.unit}`,`Furn PO: ${e.po}`,`Customer: ${f.customer||'—'}`,`Product: ${f.product||'—'}`,`Fnsh PO: ${e.furnishingsPo}`,`Recv'd: ${fmtDate(e.received)}`].join('\n');
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(()=>{});
     state.fabricCopyDetailsFlash = true; renderAll();
     setTimeout(() => { state.fabricCopyDetailsFlash = false; renderAll(); }, 1400);
@@ -17142,7 +17150,7 @@ extraWiring.push(() => {
 // ---------------------------------------------------------------- D. logbook corrections
 const CF = {
   fabric:{ name:'Furnishings tag', owner:'supply', list:() => FABRIC_ENTRIES, label:e => e.id, moved:e => entryStatus(e) !== 'awaiting_dispatch', module:'fabric',
-    fields:[['fabricName', 'Material', 1], ['sku', 'Material SKU', 1], ['furnishingsPo', 'Furnishings PO', 1], ['po', 'Furniture PO', 1], ['product', 'Product', 0], ['component', 'Component', 1], ['customer', 'Customer', 0], ['received', 'Received on (YYYY-MM-DD)', 1], ['loggedByLocation', 'Received at', 0]] },
+    fields:[['fabricName', 'Material', 1], ['sku', 'Material SKU', 1], ['furnishingsPo', 'Furnishings PO', 1], ['po', 'Furniture PO', 1], ['product', 'Product', 1], ['component', 'Component', 1], ['customer', 'Customer', 1], ['received', 'Received on (YYYY-MM-DD)', 1], ['loggedByLocation', 'Received at', 0]] },
   wh:{ name:'Warehouse tag', owner:'production', list:() => WAREHOUSE_TAGS, label:t => t.tagNo, moved:t => warehouseTagStatus(t) !== 'awaiting_dispatch', module:'warehousetag',
     fields:[['po', 'PO number', 1], ['so', 'SO number', 1], ['sku', 'SKU code', 1], ['article', 'Article name', 1], ['customer', 'Client name', 1]] },
   jc:{ name:'Job card', owner:'production', list:() => JOB_CARDS, label:j => j.jobCardNumber, moved:() => false, module:'jobcards',
