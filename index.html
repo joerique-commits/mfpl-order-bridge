@@ -5063,7 +5063,7 @@ const DEFAULT_NAV_VISIBILITY = {
   confirmations: { sales:true, supply:true, production:true, accounts:true },
   stockblock:    { sales:true, supply:true, production:true, accounts:true },
   deadlines:     { sales:true, supply:true, production:true, accounts:true },
-  payables:      { sales:true, supply:true, production:true, accounts:true },
+  payables:      { sales:true, supply:true, production:true, accounts:true },   // flushout has no default here: until it is set it follows payables
   fabric:        { sales:true, supply:true, production:true, accounts:true },
   jobcards:      { sales:true, supply:true, production:true, accounts:true },
   warehousetag:  { sales:true, supply:true, production:true, accounts:true },
@@ -5093,7 +5093,7 @@ function canViewSection(navId, role){
   if (role==='admin') return true;
   if (navId==='userpermissions' || navId==='adminuploads') return false; // hardcoded admin-only, not part of the matrix
   if (navId==='dashboard') return true; // always visible
-  const v = state.permissions.visibility[navId];
+  const v = state.permissions.visibility[navId] || (navId === 'flushout' ? state.permissions.visibility.payables : null);   // 28 Dec: same teams as before the split until an admin changes it
   return v ? !!v[role] : true;
 }
 function canEditSection(navId, role){
@@ -5108,7 +5108,8 @@ const NAV = [
   { id:'stockblock', label:'Stock Block Station', icon:'box' },
   { id:'sorevision', label:'SO Revision Request', icon:'split' },
   { id:'deadlines', label:'Order Deadlines', icon:'clock' },
-  { id:'payables', label:'Payables Forecast', icon:'coin' },
+  { id:'flushout', label:'Flush Out Tracker', icon:'flush' },
+  { id:'payables', label:'Payables Management', icon:'coin' },
   { id:'fabric', label:'Furnishings Tag Station', icon:'tag' },
   { id:'jobcards', label:'Job Card Station', icon:'card' },
   { id:'warehousetag', label:'Warehouse Tag Station', icon:'warehouse' },
@@ -5121,6 +5122,7 @@ const ICONS = {
   grid:  '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   check: '<path d="M4 12.5l4.5 4.5L20 6" stroke-linecap="round" stroke-linejoin="round"/>',
   split: '<path d="M5 5h5l4 14h5" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19h5l1.2-4.2" stroke-linecap="round" stroke-linejoin="round"/>',
+  flush: '<path d="M10 4.5H5.500a1.500 1.500 0 0 0-1.500 1.500v12a1.500 1.500 0 0 0 1.500 1.500H10M10 12h10M16 8l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2" stroke-linecap="round" stroke-linejoin="round"/>',
   coin:  '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M9.3 9.3c0-1.3 1.2-2.1 2.7-2.1s2.7.8 2.7 2c0 2.6-5.4 1.6-5.4 4.2 0 1.2 1.2 2 2.7 2s2.7-.8 2.7-2.1" stroke-linecap="round"/>',
   card:  '<rect x="3" y="5" width="14" height="10" rx="1.5"/><rect x="7" y="9" width="14" height="10" rx="1.5" fill="var(--surface)"/>',
@@ -8117,7 +8119,7 @@ function renderPermUsers(){
   `;
 }
 function permMatrixRows(){
-  return NAV.filter(n => n.id!=='dashboard' && n.id!=='userpermissions' && n.id!=='adminuploads' && n.id!=='payables' && n.id!=='deadlines' && n.id!=='jobcards');
+  return NAV.filter(n => n.id!=='dashboard' && n.id!=='userpermissions' && n.id!=='adminuploads' && n.id!=='payables' && n.id!=='flushout' && n.id!=='deadlines' && n.id!=='jobcards');
 }
 // Edit a user's name/email/user type — rendered into #modalRoot, same pattern as the
 // other modals (Fabric view, deadline history, POD capture/view).
@@ -8149,12 +8151,13 @@ function renderUserEditModal(){
 }
 function renderPermMatrix(kind){
   const isVis = kind==='visibility';
+  if (isVis && !state.permissions.visibility.flushout) state.permissions.visibility.flushout = Object.assign({}, state.permissions.visibility.payables);   // own ticks from here on
   const store = isVis ? state.permissions.visibility : state.permissions.editAccess;
   const rows = isVis ? NAV.filter(n=>n.id!=='dashboard' && n.id!=='userpermissions' && n.id!=='adminuploads') : permMatrixRows();
   const roles = ['sales','supply','production','accounts'];
   return `
     <div class="card table-wrap">
-      ${!isVis ? `<div class="ac-sub" style="padding:14px 18px 0;">Order Deadlines, Payables Forecast and Job Card Station are read-only views for every role today, so they're left out of this list.</div>` : ''}
+      ${!isVis ? `<div class="ac-sub" style="padding:14px 18px 0;">Order Deadlines, Flush Out Tracker, Payables Management and Job Card Station are read-only views for every role today, so they're left out of this list.</div>` : ''}
       <table class="grid-table">
         <thead><tr><th>Menu section</th>${roles.map(r=>`<th style="text-align:center;">${ROLES[r].label}</th>`).join('')}</tr></thead>
         <tbody>${rows.map(n => `
@@ -8204,7 +8207,8 @@ function renderAll(){
     stockblock:['Stock Block Station','Block warehouse stock against a client order ahead of a fresh PO or production run'],
     fabric:['Furnishings Tag Station','Intake, dispatch, and factory receipt of fabrics — one tag, one history'],
     deadlines:['Order Deadlines','Committed dates against real production stage'],
-    payables:['Payables Forecast','What MFPL owes fabric &amp; stone vendors, aged from when each PO was raised'],
+    flushout:['Flush Out Tracker','Orders going out, and what customers still owe'],
+    payables:['Payables Management','Day-to-day payables: what we owe vendors, and what still has to be bought'],
     jobcards: jcTitle ? [jcTitle, 'Production stage history for this job card'] : ['Job Card Station','Production-stage tracking — existing tool'],
     warehousetag:['Warehouse Tag Station','QR-tagged handoff from factory packaging to the brand warehouse'],
     slots:['Last Mile Ops','Coordinate dispatch slots between sales and supply'],
@@ -8223,6 +8227,7 @@ function renderAll(){
   else if (state.module==='stockblock') content.innerHTML = renderStockBlockStation();
   else if (state.module==='fabric') content.innerHTML = renderFabricStation();
   else if (state.module==='deadlines') content.innerHTML = renderOrderDeadlines();
+  else if (state.module==='flushout') content.innerHTML = window.__flushOut ? window.__flushOut.render() : '';
   else if (state.module==='payables') content.innerHTML = renderPayablesPreview();
   else if (state.module==='jobcards') content.innerHTML = renderJobCards();
   else if (state.module==='warehousetag') content.innerHTML = renderWarehouseTagStation();
@@ -12140,11 +12145,14 @@ extraWiring.push(() => {
   document.querySelectorAll('[data-xslot-unblock]').forEach(el => el.addEventListener('click', () => { cfg.blocked = cfg.blocked.filter(x => x.date !== el.dataset.xslotUnblock); saveSlotCfg(); renderAll(); }));
 });
 
-// ---------------------------------------------------------------- Payables & Flushout (12 Oct: value-box row, per-table search + CSV, 10-at-a-time, Payables for Flushout)
+// ---------------------------------------------------------------- Flush Out Tracker and Payables Management
+// 28 Dec (JK): the old Payables & Flushout page is two menu sections. Flush Out Tracker = orders going out and money coming in
+// (receivable, collected, tables 3 and 4). Projection Analysis and any later analytics sit there too. Payables Management = day-to-day payables (vendors, POs still to raise,
+// allocations). Both draw on pfCompute, so a figure can't differ between them. Each keeps its own filters.
+// Payables & Flushout (12 Oct: value-box row, per-table search + CSV, 10-at-a-time, Payables for Flushout)
 // 13 Oct: real data sourcing — InvoicedOS opening balance (as of 31 Aug 2026) + PO Summary / Payment Expenses Report for
 // everything after; Total Collected from "Total Collection Wout Tax"; Total Allocated from the verticle statement, bucketed
 // and clickable. PO Payable / PO Balance Payables are no longer used (per instruction) — PAY_BY_PO/HAS_PAYMENTS below are gone.
-NAV.forEach(n => { if (n.id === 'payables') n.label = 'Payables & Flushout'; });
 X.coverage.payables = X.coverage.payables || { status:'partial', label:'Partly real', note:'See the data-sourcing note below.' };
 const INTERNAL_VENDORS = new Set(['S00165','S00013']);
 const PO_INDEX = (() => { const m = {}; X.poLines.forEach(l => { const p = m[l.po] = m[l.po] || { po:l.po, date:l.poDate, supplier:l.supplier, code:l.supplierCode, so:l.linkSo || l.so, linked:!!l.linkSo, customer:l.customer, value:0 }; p.value += (l.cp || 0); /* CP is the line's cost total, not a unit price */ }); return m; })();
@@ -12180,7 +12188,8 @@ const dispatchCollectible = d => { const h = DPI_BY_SO[d.so]; if (!h || !h.value
 // the latest closed factory date across every factory line on the SO; any factory line still open blanks the whole SO. An SO with
 // no factory lines at all (e.g. furnishings-only) also comes back blank — there is nothing here for "the factory" to confirm.
 const soCompletion = so => { const fl = confirmedLines(so).filter(factoryLine); return fl.length && fl.every(effF) ? fl.map(effF).sort().pop() : null; };
-const pf = () => (state.xPf = state.xPf || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim2:10, lim3:10, lim4:10 });
+const pfKey = () => state.module === 'flushout' ? 'xFl' : 'xPf';
+const pf = () => (state[pfKey()] = state[pfKey()] || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim2:10, lim3:10, lim4:10 });
 const inRange = (d, f) => (!f.from || (d && d >= f.from)) && (!f.to || (d && d <= f.to));
 const rupees = n => fmtRupees(Math.round(n || 0));
 // One shared computation for the render and for CSV export, so a download always matches what the filters (global + per-table search) describe —
@@ -12209,10 +12218,11 @@ function pfCompute(){
   const collectedShare = SELECTABLE.length ? Math.round(100 * SELECTABLE.filter(h => h.collected > 0).length / SELECTABLE.length) : 0;
   return { f, poRows, vendors, vendorsShown, sos, pending, pendingShown, full, fullShown, flushout, flushoutShown, collectedShare };
 }
-renderPayablesPreview = function(){
+function pfRender(part){   // part: 'payables' | 'flushout'
+  const out = part === 'flushout';
   const { f, poRows, vendors, vendorsShown, sos, pending, pendingShown, full, fullShown, flushoutShown, collectedShare } = pfCompute();
   const sites = [...new Set(X.dpi.map(h => h.city).filter(Boolean))].sort();
-  const show = k => f.view === 'all' || f.view === k;
+  const show = k => (out ? k === 't3' || k === 't4' : k === 't1' || k === 't2') && (f.view === 'all' || f.view === k);
   const sum = (a, k) => a.reduce((s, x) => s + (typeof k === 'function' ? k(x) : x[k] || 0), 0);
   const more = (n, lim, id) => n > lim ? `<div style="margin:8px 0 0;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${n}.</span><button class="btn btn-ghost btn-sm" data-xpf-more="${id}">Show 10 more</button></div>` : '';
   // ---- six value boxes, in the requested sequence, all six narrowed by the filters above (including the date range)
@@ -12220,38 +12230,39 @@ renderPayablesPreview = function(){
   const costToRaise = sum(pending,'est');
   const receivableOpen = sum(sos, x => Math.max(0, (x.h.total||0) - (x.h.collected||0)));
   const collectedRange = sum(sos, x => x.h.collectedExTax || 0);
-  const alloc = allocBreakdown(f);
+  const alloc = allocBreakdown(f), canPay = canViewSection('payables', state.role);
   const paidInRange = RAW_PAYMENTS.filter(p => inRange(p.date, f) && (f.internal || !INTERNAL_VENDORS.has(p.supplierCode)) && (!f.vendor || p.supplier === f.vendor) && (!f.site || p.site === f.site)).reduce((s,p) => s + p.beforeTax, 0);
   const paidInRangeCount = RAW_PAYMENTS.filter(p => inRange(p.date, f) && (f.internal || !INTERNAL_VENDORS.has(p.supplierCode)) && (!f.vendor || p.supplier === f.vendor) && (!f.site || p.site === f.site)).length;
   return `
-    <div class="preview-banner dashed">${icon('coin')} <div><strong>What we owe vendors, what still has to be bought, and what customers still owe us.</strong> Use the filters to narrow the boxes and all four tables at once. Amounts are pre-GST unless marked.</div></div>
+    <div class="preview-banner dashed">${icon('coin')} <div>${out ? '<strong>Which orders can go out next, and what customers still owe on them.</strong> Use the filters to narrow the boxes and both tables at once. Receivable and balance figures include GST; Total collected is before GST.' : '<strong>What we owe vendors, and what still has to be bought.</strong> Use the filters to narrow the boxes and tables. Amounts are before GST unless marked.'}</div></div>
     <div class="card" style="padding:14px 16px;margin-bottom:16px;">
-      <div style="display:grid;grid-template-columns:minmax(220px,2fr) repeat(4, minmax(130px,1fr));gap:10px;align-items:end;">
+      <div style="display:grid;grid-template-columns:minmax(220px,2fr) repeat(${out ? 3 : 4}, minmax(130px,1fr));gap:10px;align-items:end;">
         <div class="field"><label>Search</label><input id="x_pf_q" placeholder="SO, PO, customer or vendor" value="${xe(f.q)}"></div>
         <div class="field"><label>Site</label><select id="x_pf_site"><option value="">All sites</option>${sites.map(s => `<option ${f.site===s?'selected':''}>${s}</option>`).join('')}</select></div>
-        <div class="field"><label>Vendor <span class="opt">(table 1)</span></label><select id="x_pf_vendor"><option value="">All vendors</option>${[...new Set(Object.values(PO_INDEX).map(p => p.supplier))].sort().map(v => `<option ${f.vendor===v?'selected':''}>${xe(v)}</option>`).join('')}</select></div>
-        <div class="field"><label>From <span class="opt">(PO / SO date)</span></label><input id="x_pf_from" type="date" value="${f.from}"></div>
+        ${out ? '' : `<div class="field"><label>Vendor <span class="opt">(table 1)</span></label><select id="x_pf_vendor"><option value="">All vendors</option>${[...new Set(Object.values(PO_INDEX).map(p => p.supplier))].sort().map(v => `<option ${f.vendor===v?'selected':''}>${xe(v)}</option>`).join('')}</select></div>`}
+        <div class="field"><label>From <span class="opt">(${out ? 'SO date' : 'PO / SO date'})</span></label><input id="x_pf_from" type="date" value="${f.from}"></div>
         <div class="field"><label>To</label><input id="x_pf_to" type="date" value="${f.to}"></div>
       </div>
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px;">
-        <div class="filter-row">${[['all','All tables'],['t1','Vendor payables'],['t2','POs pending'],['t3','Collectible'],['t4','Flushout'],['alloc','Allocations']].map(([k,l]) => `<button class="filter-chip" data-xpf-view="${k}" aria-pressed="${f.view===k}">${l}</button>`).join('')}</div>
-        <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_internal" ${f.internal?'checked':''} style="width:auto;margin:0;"> Include MFPL / IDC Factory POs</label>
-        <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_bal" ${f.balOnly?'checked':''} style="width:auto;margin:0;"> Collectible &amp; Flushout: balance &gt; 0 only</label>
+        <div class="filter-row">${(out ? [['all','Both tables'],['t4','Confirmed factory date'],['t3','All fully raised']] : [['all','Both tables'],['t1','Vendor payables'],['t2','POs pending'],['alloc','Allocations']]).map(([k,l]) => `<button class="filter-chip" data-xpf-view="${k}" aria-pressed="${f.view===k}">${l}</button>`).join('')}</div>
+        ${out ? `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_bal" ${f.balOnly?'checked':''} style="width:auto;margin:0;"> Balance &gt; 0 only</label>`
+          : `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;"><input type="checkbox" id="x_pf_internal" ${f.internal?'checked':''} style="width:auto;margin:0;"> Include MFPL / IDC Factory POs</label>`}
         <button class="btn-text" id="x_pf_reset">Reset filters</button>
       </div>
-      <div class="cell-sub" style="margin-top:8px;">The site, search and date-range filters above apply to every box and table on this page.</div>
+      <div class="cell-sub" style="margin-top:8px;">${out ? 'The site, search and date filters apply to every box and table on this page.' : 'Site, search and dates pick which POs and vendors are listed. A vendor\'s payable balance is always its whole balance, because the opening balance isn\'t split by site or date.'}</div>
     </div>
-    <div class="stat-grid cols3" style="margin-bottom:12px;">
+    ${out ? `<div class="stat-grid cols3" style="margin-bottom:16px;">
+      <div class="card stat-tile accent clickable-tile" data-xpf-view="all"><div class="label">Receivable from open sales orders</div><div class="value">${rupees(receivableOpen)}</div><div class="sub">${sos.length} open SO(s) — full, part and no-PO together</div></div>
+      <div class="card stat-tile flag ${canPay ? 'clickable-tile' : ''}" ${canPay ? 'id="x_pf_topay"' : ''}><div class="label">Of which waiting on POs</div><div class="value">${rupees(sum(pending,'bal'))}</div><div class="sub">${pending.length} SO(s) with POs still to be raised, so not in the tables below${canPay ? ' · open them in Payables Management' : ''}</div></div>
+      <div class="card stat-tile clickable-tile" data-xpf-view="t3"><div class="label">Total collected</div><div class="value">${rupees(collectedRange)}</div><div class="sub">for the date range above · Total Collection Wout Tax, from Daily PI Revenue, dated by SO date — not a true collection date yet</div></div>
+    </div>` : `
+    <div class="stat-grid cols2" style="margin-bottom:16px;">
       <div class="card stat-tile clickable-tile" data-xpf-view="t1"><div class="label">Payable on open POs</div><div class="value">${rupees(payableOpen)}</div><div class="sub">${poRows.length} PO(s), ${vendors.length} vendor(s)${HAS_OPENING ? ' · incl. the 31 Aug 2026 opening balance' : ''}</div></div>
       <div class="card stat-tile flag clickable-tile" data-xpf-view="t2"><div class="label">Cost payable on POs yet to raise</div><div class="value">${rupees(costToRaise)}</div><div class="sub">${pending.length} SO(s) with POs pending</div></div>
-      <div class="card stat-tile accent clickable-tile" data-xpf-view="all"><div class="label">Receivable from open sales orders</div><div class="value">${rupees(receivableOpen)}</div><div class="sub">${sos.length} open SO(s) — full, part and no-PO together</div></div>
-    </div>
-    <div class="stat-grid cols3" style="margin-bottom:16px;">
-      <div class="card stat-tile clickable-tile" data-xpf-view="t3"><div class="label">Total collected</div><div class="value">${rupees(collectedRange)}</div><div class="sub">for the date range above · Total Collection Wout Tax, from Daily PI Revenue, dated by SO date — not a true collection date yet</div></div>
       <div class="card stat-tile clickable-tile" data-xpf-view="alloc"><div class="label">Total allocated</div><div class="value">${rupees(alloc.total)}</div><div class="sub">for the date range above · ${alloc.count} credit row(s) from the verticle statement${ALLOC_SKIPPED ? ` · ${ALLOC_SKIPPED} row(s) left out (unreadable date)` : ''}</div></div>
       <div class="card stat-tile ${HAS_PAYMENTS ? 'clickable-tile' : ''}" ${HAS_PAYMENTS ? 'data-xpf-view="t1"' : ''}><div class="label">Total paid to vendors</div><div class="value">${HAS_PAYMENTS ? rupees(paidInRange) : '—'}</div><div class="sub">for the date range above ${HAS_PAYMENTS ? `· ${paidInRangeCount} payment row(s) · pre-GST` : '· no Payment Expenses Report in the upload set yet'}</div></div>
-    </div>
-    ${f.view === 'alloc' ? `
+    </div>`}
+    ${!out && f.view === 'alloc' ? `
     <div class="group-label">Total allocated — breakdown <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— credit transactions in the verticle statement, for the date range above</span></div>
     <div class="cell-sub" style="margin:-4px 0 8px;">Bucketed by description, checked in this order: "KW" → KW Receipts, else "PMC" → PMC Receipts, else "GST" → GST Input Receipts, everything else credited → Vertical Allocations.${ALLOC_SKIPPED ? ` ${ALLOC_SKIPPED} credit row(s) with a date we couldn't read (not even from the row above) are left out of every total on this page.` : ''}</div>
     <div class="card table-wrap"><table class="grid-table">
@@ -12284,7 +12295,7 @@ renderPayablesPreview = function(){
     </table></div>` : ''}
     ${show('t2') ? `
     <div class="group-label" style="margin-top:22px;">2 · SOs with POs still to be raised <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— full or part</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">Expected cost = PI Cost from Daily PI Revenue. For part-raised SOs the estimate is expected cost minus the cost of POs already raised; inter-company PO prices can make this read low, so treat it as a guide. Balance collectible uses the same Total PI Value minus Total Collection basis as table 3.</div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Expected cost = PI Cost from Daily PI Revenue. For part-raised SOs the estimate is expected cost minus the cost of POs already raised; inter-company PO prices can make this read low, so treat it as a guide. Balance collectible is Total PI Value minus Total Collection (incl. GST), the same as in Flush Out Tracker.</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_q2" placeholder="Search by client or SO number" value="${xe(f.q2)}"></div>
       <button class="btn btn-ghost btn-sm" id="x_pf_csv2">Download CSV</button>
@@ -12296,8 +12307,20 @@ renderPayablesPreview = function(){
         <td>${st.key === 'part' ? `<span class="pill warn"><span class="dot"></span>Part PO</span><div class="cell-sub">${xe(st.reason)}</div>` : '<span class="pill neutral"><span class="dot"></span>No PO</span>'}</td>
         <td class="num">${rupees(h.value)}</td><td class="num">${rupees(h.cost)}</td><td class="num">${raised ? rupees(raised) : '—'}</td><td class="num"><strong>${rupees(est)}</strong></td><td class="num">${rupees(bal)}</td></tr>`).join('') || `<tr><td colspan="9"><div class="empty-note">No SOs with pending POs match these filters.</div></td></tr>`}</tbody>
     </table></div>${more(pendingShown.length, f.lim2, 'lim2')}` : ''}
+    ${show('t4') ? `
+    <div class="group-label" style="margin-top:22px;">1 · Next to flush out <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— fully raised SOs with a factory-confirmed completion deadline</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">Only SOs from table 2 whose completion deadline is confirmed (not blank) appear here, soonest deadline first. Payable = what's still owed to vendors against this SO's POs — the real balance for a PO dated after 31 Aug 2026, or the gross cost raised for an earlier PO (its balance is only known at the vendor level, in Payables Management). Collectible = the same balance as table 2.</div>
+    <div class="toolbar" style="margin-bottom:8px;">
+      <div class="search">${icon('grid')}<input id="x_pf_q4" placeholder="Search by client or SO number" value="${xe(f.q4)}"></div>
+      <button class="btn btn-ghost btn-sm" id="x_pf_csv4">Download CSV</button>
+    </div>
+    <div class="card table-wrap"><table class="grid-table">
+      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Completion deadline</th><th class="num">Payable to vendors</th><th class="num">Collectible from customer</th></tr></thead>
+      <tbody>${flushoutShown.slice(0, f.lim4).map(({h, completion, payable, bal}) => `<tr class="clickable" data-xpf-so="${h.so}">
+        <td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td>${fmtDate(completion)}</td><td class="num">${rupees(payable)}</td><td class="num"><strong>${rupees(bal)}</strong></td></tr>`).join('') || `<tr><td colspan="6"><div class="empty-note">No SOs with a factory-confirmed completion deadline match these filters yet.</div></td></tr>`}</tbody>
+    </table></div>${more(flushoutShown.length, f.lim4, 'lim4')}` : ''}
     ${show('t3') ? `
-    <div class="group-label" style="margin-top:22px;">3 · Fully raised SOs — balance collectible <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand for POs and deadlines</span></div>
+    <div class="group-label" style="margin-top:22px;">2 · Fully raised SOs — balance collectible <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— expand for POs and deadlines</span></div>
     <div class="cell-sub" style="margin:-4px 0 8px;">Balance = Total PI Value (incl. GST) minus Total Collection, both from Daily PI Revenue. Only ${collectedShare}% of open SOs show any collection in that file, so balances will read high until collections are captured fully (the Collections Receipts exports can fill this in). Completion deadline = the latest factory-confirmed date across the SO's factory lines; it reads "Yet to be confirmed" until every one of them is closed (or if the SO has no factory lines at all).</div>
     <div class="toolbar" style="margin-bottom:8px;">
       <div class="search">${icon('grid')}<input id="x_pf_q3" placeholder="Search by client or SO number" value="${xe(f.q3)}"></div>
@@ -12311,32 +12334,23 @@ renderPayablesPreview = function(){
           <thead><tr><th>PO</th><th>Vendor</th><th>PO date</th><th class="num">SKUs</th><th>Committed delivery</th><th>Production deadline</th></tr></thead>
           <tbody>${pos.map(po => { const ls_ = conf.filter(o => o.po === po); const pd = ls_.map(o => o.productionDeadline).filter(Boolean).sort(); const p = PO_INDEX[po] || {}; return `<tr><td class="mono">${po}</td><td>${xe(p.supplier || ls_[0].supplier || '—')}</td><td>${fmtDate(p.date || ls_[0].poRaisedDate)}</td><td class="num">${ls_.length}</td><td>${earliestCd(ls_)}</td><td>${pd.length ? fmtDate(pd[0]) : '<span class="cell-sub">Awaiting Job Card</span>'}</td></tr>`; }).join('')}</tbody>
         </table></div></td></tr>` : ''}`; }).join('') || `<tr><td colspan="9"><div class="empty-note">No fully raised SOs match these filters.</div></td></tr>`}</tbody>
-    </table></div>${more(fullShown.length, f.lim3, 'lim3')}` : ''}
-    ${show('t4') ? `
-    <div class="group-label" style="margin-top:22px;">4 · Payables for Flushout <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— fully raised SOs with a factory-confirmed completion deadline</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">Only SOs from table 3 whose completion deadline is confirmed (not blank) appear here, soonest deadline first. Payable = what's still owed to vendors against this SO's POs — the real balance for a PO dated after 31 Aug 2026, or the gross cost raised for an earlier PO (its balance is only known at the vendor level, see table 1). Collectible = the same balance as table 3.</div>
-    <div class="toolbar" style="margin-bottom:8px;">
-      <div class="search">${icon('grid')}<input id="x_pf_q4" placeholder="Search by client or SO number" value="${xe(f.q4)}"></div>
-      <button class="btn btn-ghost btn-sm" id="x_pf_csv4">Download CSV</button>
-    </div>
-    <div class="card table-wrap"><table class="grid-table">
-      <thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Completion deadline</th><th class="num">Payable to vendors</th><th class="num">Collectible from customer</th></tr></thead>
-      <tbody>${flushoutShown.slice(0, f.lim4).map(({h, completion, payable, bal}) => `<tr class="clickable" data-xpf-so="${h.so}">
-        <td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td><td>${fmtDate(h.date)}</td><td>${h.city}</td><td>${fmtDate(completion)}</td><td class="num">${rupees(payable)}</td><td class="num"><strong>${rupees(bal)}</strong></td></tr>`).join('') || `<tr><td colspan="6"><div class="empty-note">No SOs with a factory-confirmed completion deadline match these filters yet.</div></td></tr>`}</tbody>
-    </table></div>${more(flushoutShown.length, f.lim4, 'lim4')}` : ''}`;
-};
+    </table></div>${more(fullShown.length, f.lim3, 'lim3')}` : ''}`;
+}
+renderPayablesPreview = () => pfRender('payables');
+window.__flushOut = { render:() => pfRender('flushout') };
 extraWiring.push(() => {
   const f = pf();
   const q = document.getElementById('x_pf_q'); if (q) q.addEventListener('input', e => { f.q = e.target.value; f.lim2 = f.lim3 = f.lim4 = 10; rerenderKeep('x_pf_q'); });
   [['x_pf_site','site'],['x_pf_vendor','vendor'],['x_pf_from','from'],['x_pf_to','to']].forEach(([id, k]) => { const el = document.getElementById(id); if (el) el.addEventListener('change', e => { f[k] = e.target.value; renderAll(); }); });
   const it = document.getElementById('x_pf_internal'); if (it) it.addEventListener('change', e => { f.internal = e.target.checked; renderAll(); });
   const bo = document.getElementById('x_pf_bal'); if (bo) bo.addEventListener('change', e => { f.balOnly = e.target.checked; renderAll(); });
-  const rs = document.getElementById('x_pf_reset'); if (rs) rs.addEventListener('click', () => { state.xPf = null; renderAll(); });
+  const rs = document.getElementById('x_pf_reset'); if (rs) rs.addEventListener('click', () => { state[pfKey()] = null; renderAll(); });
   document.querySelectorAll('[data-xpf-view]').forEach(b => b.addEventListener('click', () => { f.view = b.dataset.xpfView; renderAll(); }));
   document.querySelectorAll('[data-xpf-more]').forEach(b => b.addEventListener('click', () => { f[b.dataset.xpfMore] += 10; renderAll(); }));
   document.querySelectorAll('[data-xpf-exp1]').forEach(r => r.addEventListener('click', () => { const k = r.dataset.xpfExp1; f.exp1.has(k) ? f.exp1.delete(k) : f.exp1.add(k); renderAll(); }));
   document.querySelectorAll('[data-xpf-exp3]').forEach(r => r.addEventListener('click', () => { const k = r.dataset.xpfExp3; f.exp3.has(k) ? f.exp3.delete(k) : f.exp3.add(k); renderAll(); }));
   document.querySelectorAll('[data-xpf-so]').forEach(r => r.addEventListener('click', () => { state.module = 'confirmations'; state.xPoSearch = r.dataset.xpfSo; state.xPoFilter = 'all'; state.soExpanded.add(r.dataset.xpfSo); renderAll(); window.scrollTo(0,0); }));
+  const tp = document.getElementById('x_pf_topay'); if (tp) tp.addEventListener('click', () => { state.xPf = null; goTo('payables'); pf().view = 't2'; renderAll(); window.scrollTo(0,0); });
   const vq1 = document.getElementById('x_pf_vq1'); if (vq1) vq1.addEventListener('input', e => { f.vq1 = e.target.value; rerenderKeep('x_pf_vq1'); });
   const q2 = document.getElementById('x_pf_q2'); if (q2) q2.addEventListener('input', e => { f.q2 = e.target.value; f.lim2 = 10; rerenderKeep('x_pf_q2'); });
   const q3 = document.getElementById('x_pf_q3'); if (q3) q3.addEventListener('input', e => { f.q3 = e.target.value; f.lim3 = 10; rerenderKeep('x_pf_q3'); });
@@ -12363,10 +12377,11 @@ extraWiring.push(() => {
     const { flushoutShown } = pfCompute();
     const headers = ['SO','Customer','SO date','Site','Completion deadline','Payable to vendors','Collectible from customer'];
     const rows = flushoutShown.map(({h, completion, payable, bal}) => [h.so, h.customer, h.date, h.city, completion, payable, bal]);
-    downloadCsv('payables-for-flushout.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
+    downloadCsv('next-to-flush-out.csv', [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'));
   });
 });
 (function(){ const st = document.createElement('style'); st.textContent = `
+  .stat-grid.cols2{ grid-template-columns:repeat(2,1fr); }
   .x-pf-scroll{ max-height:460px; overflow-y:auto; }
   .x-pf-scroll thead th{ position:sticky; top:0; background:var(--surface); z-index:1; }
 `; document.head.appendChild(st); })();
@@ -13316,7 +13331,6 @@ renderAll = function(){
   if (location.hash.startsWith('#site-details/')) { routePublic(); return; }
   if (!XUSER_MODULES[state.module]){
     _origRenderAll();
-    if (state.module === 'payables'){ document.getElementById('moduleTitle').textContent = 'Payables & Flushout'; document.getElementById('moduleSub').textContent = 'What we owe vendors, what still has to be raised, and what customers still owe'; }
     return;
   }
   renderShell();
@@ -15835,7 +15849,7 @@ function xCatView(){
 }
 // ---------------------------------------------------------------- Raw material cash for C3 / C4 lines (JK, 21 Dec 2026)
 // On a C3 or C4 line (raw material not confirmed) the factory can say how much cash it needs to buy the raw material, to
-// speed the order up. Ad hoc: it is NOT linked to the PO payable or Payables & Flushout. Supply ticks it off once the money
+// speed the order up. Ad hoc: it is NOT linked to the PO payable or Payables Management. Supply ticks it off once the money
 // has gone to the factory. One open request per SKU line; after it is paid the factory can ask again (the paid one stays in
 // the line's log). Store ob_rm_cash: one record per order line id
 //   { so, po, sku, article, amount, note, by, at, paid:{ by, at } | null, log:[{ what, amount, note, by, at }] }
@@ -16101,7 +16115,7 @@ extraWiring.push(() => {
 });
 window.__xcat = { index:xCatIndex, reason:xCatReason, owners:xCatOwners };   // for checks from the console
 
-// ---------------------------------------------------------------- Payables & Flushout › Projection Analysis (JK, 26 Oct)
+// ---------------------------------------------------------------- Flush Out Tracker › Projection Analysis (JK, 26 Oct; moved from Payables 28 Dec)
 // Admin-only preview until after go-live (xCatOn, from block_cat.js). Pre-GST throughout.
 // Money out, for POs raised after the payables cutoff (older debt sits in the InvoicedOS opening balances):
 //   Fabric  — balance on each fabric PO for a furniture SO is due 30 days after the SO's furniture (MFPL) PO;
@@ -16239,15 +16253,15 @@ function xpCsv(){
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + L.join('\r\n')], { type:'text/csv' }));
   a.download = 'Projection Analysis ' + todayStr() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
-const _rppProj = renderPayablesPreview;
-renderPayablesPreview = function(){
+const _rppProj = window.__flushOut.render;
+window.__flushOut.render = function(){
   if (!xCatOn()) return _rppProj.apply(this, arguments);
   const on = !!state.xpOn;
-  const tabs = `<div class="subtabs" style="margin-bottom:14px;"><button data-xp-tab="0" aria-pressed="${!on}">Payables &amp; Flushout</button><button data-xp-tab="1" aria-pressed="${on}">Projection Analysis <span class="cell-sub">(admin preview)</span></button></div>`;
+  const tabs = `<div class="subtabs" style="margin-bottom:14px;"><button data-xp-tab="0" aria-pressed="${!on}">Orders</button><button data-xp-tab="1" aria-pressed="${on}">Projection Analysis <span class="cell-sub">(admin preview)</span></button></div>`;
   return tabs + (on ? xProjView() : _rppProj.apply(this, arguments));
 };
 extraWiring.push(() => {
-  if (!xCatOn() || state.module !== 'payables') return;
+  if (!xCatOn() || state.module !== 'flushout') return;
   document.querySelectorAll('[data-xp-tab]').forEach(b => b.addEventListener('click', () => { state.xpOn = b.dataset.xpTab === '1'; renderAll(); }));
   document.querySelectorAll('[data-xp-mode]').forEach(b => b.addEventListener('click', () => { state.xpMode = b.dataset.xpMode; state.xpBucket = ''; renderAll(); }));
   document.querySelectorAll('[data-xp-bucket]').forEach(b => b.addEventListener('click', () => { state.xpBucket = state.xpBucket === b.dataset.xpBucket ? '' : b.dataset.xpBucket; state.xpLimit = 50; renderAll(); }));
@@ -17697,7 +17711,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     // Values are shown only to admins and to people on the "Planning values" list (User Permissions › Menu visibility).
     // PO value to MFPL = the PO Summary "CP" of the line. CP is already the line total (qty × unit cost), pre-GST, so it is
     // not multiplied by qty again. Flush out value = the line's share of its SO's value before GST (PI taxable amount),
-    // split over all the SO's PO lines by cost: the same split Payables › Projection Analysis uses. Internal (IDC) stock
+    // split over all the SO's PO lines by cost: the same split Flush Out Tracker › Projection Analysis uses. Internal (IDC) stock
     // orders have no client, so no flush out. Completed (Achieved) = QC report ticked AND packing done (JK: option b).
     const PV_KEY = 'ob_plan_values';
     const plMe = () => String((window.__OB && window.__OB.user && window.__OB.user.uid) || (state.currentUser && state.currentUser.id) || '');
@@ -17982,8 +17996,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     window.__plan = { render:plRender, lines:plLines, settings:() => plSet() };
 
     ICONS.plan = '<rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.500h17M8 3v4M16 3v4M7.500 13h3M7.500 16.500h6" stroke-linecap="round"/>';
-    // JK 8 Dec: between Order Deadlines and Payables & Flushout
-    const at = NAV.findIndex(n => n.id === 'payables'), dl = NAV.findIndex(n => n.id === 'deadlines');
+    // JK 8 Dec: right after Order Deadlines, before Flush Out Tracker and Payables Management
+    const at = NAV.findIndex(n => n.id === 'flushout'), dl = NAV.findIndex(n => n.id === 'deadlines');
     NAV.splice(at >= 0 ? at : dl >= 0 ? dl + 1 : NAV.length, 0, { id:'planning', label:'Order Planning', icon:'plan' });
     // Menu visibility: factory and supply by default; admin can change it under User Permissions › Menu visibility.
     const PL_VIS = { sales:false, supply:true, production:true, accounts:false };
