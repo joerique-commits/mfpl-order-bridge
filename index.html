@@ -16612,7 +16612,7 @@ extraWiring.push(() => {
 });
 window.__xroute = { sim:xrSim, units:xrUnits };   // for checks from the console
 
-// ---------------------------------------------------------------- Admin Uploads: import job cards read by Claude (2 Nov)
+// ---------------------------------------------------------------- Job Card Station: import job cards read by Claude (2 Nov; in Admin Uploads until 29 Dec)
 // Claude reads job card photos into a JSON file (same record shape as a card saved in Job Card Station).
 // Admin picks the file; new card numbers are added, a card number already here is updated:
 // card fields and stage dates from the file, but a signature or a date already saved is never removed,
@@ -16641,8 +16641,9 @@ function xJiCard(){
     ${J.done ? `<div class="readonly-banner" style="margin-top:8px;">${xe(J.done)}</div>` : ''}
   </div>`;
 }
-const _rauJi = renderAdminUploads;
-renderAdminUploads = function(){ return _rauJi.apply(this, arguments) + (state.role === 'admin' ? xJiCard() : ''); };
+// 29 Dec (JK): moved here from Admin Uploads: Job Card Station › Capture & review. Still admin only, and hidden while a card is being filled in.
+const _rjccJi = renderJobCardCapture;
+renderJobCardCapture = function(){ return _rjccJi.apply(this, arguments) + (state.role === 'admin' && !state.jobcardDraft ? xJiCard() : ''); };
 extraWiring.push(() => {
   const f = document.getElementById('xJiFile');
   if (f) f.addEventListener('change', async () => {
