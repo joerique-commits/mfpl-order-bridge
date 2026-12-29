@@ -9604,7 +9604,7 @@ renderOrdersList = function(){
   const riskSos = open_.filter(x => soRiskLines(x.h.so).some(o => !state.xRiskRule || lineRisks(o).some(r => r.r === state.xRiskRule)));
   const reqSos = open_.filter(x => requestLines(x.h.so).length);
   const canUnm = ['supply','admin'].includes(state.role);
-  const counts = { unmatched: canUnm ? srcQueue().count : 0, req:reqSos.length, risk:riskSos.length, all:open_.length, full:open_.filter(x => x.st.key === 'full').length, part:open_.filter(x => x.st.key === 'part').length, nopo:open_.filter(x => x.st.key === 'nopo').length, cancelled:canc.length };
+  const counts = { noso:noSoPos().length, unmatched: canUnm ? srcQueue().count : 0, req:reqSos.length, risk:riskSos.length, all:open_.length, full:open_.filter(x => x.st.key === 'full').length, part:open_.filter(x => x.st.key === 'part').length, nopo:open_.filter(x => x.st.key === 'nopo').length, cancelled:canc.length };
   let rows = f === 'cancelled' ? canc : f === 'risk' ? riskSos : f === 'req' ? reqSos : open_.filter(x => f === 'all' || x.st.key === f);
   if (q) rows = rows.filter(({h}) => (h.so + ' ' + h.customer + ' ' + h.city).toLowerCase().includes(q) || (LINES_BY_SO[h.so] || []).some(o => (o.po + ' ' + o.sku + ' ' + o.article).toLowerCase().includes(q)));
   rows = rows.slice().sort((a,b) => (b.h.date||'').localeCompare(a.h.date||''));
@@ -9616,12 +9616,12 @@ renderOrdersList = function(){
     <div class="toolbar" style="margin-top:18px;">
       <div class="search">${icon('grid')}<input id="x_po_search" placeholder="Search SO number, customer, PO, article or SKU" value="${xe(state.xPoSearch || '')}"></div>
       <div class="filter-row">
-        ${[['all','All SOs'],['full','Full PO raised'],['part','Part PO raised'],['nopo','No PO raised'],['cancelled','Cancelled, PO still raised'],['risk','Delay risk'], ...(canRequestCsv() ? [['req','PO requests submitted']] : []), ...(canUnm ? [['unmatched','Unmatched']] : [])].map(([k,l]) => `<button class="filter-chip" data-xpo-filter="${k}" aria-pressed="${f===k}">${l} (${counts[k]})</button>`).join('')}
+        ${[['all','All SOs'],['full','Full PO raised'],['part','Part PO raised'],['nopo','No PO raised'],['cancelled','Cancelled, PO still raised'],['noso','POs without SOs'],['risk','Delay risk'], ...(canRequestCsv() ? [['req','PO requests submitted']] : []), ...(canUnm ? [['unmatched','Unmatched']] : [])].map(([k,l]) => `<button class="filter-chip" data-xpo-filter="${k}" aria-pressed="${f===k}">${l} (${counts[k]})</button>`).join('')}
       </div>
     </div>
-    ${canRequestCsv() ? `<div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:-6px 0 10px;"><span class="cell-sub">${state.xCsvSos.length} SO(s) in this view have PO-request details</span><button class="btn btn-ghost btn-sm" id="x_csv_all" ${state.xCsvSos.length ? '' : 'disabled'}>Download details CSV (all ${state.xCsvSos.length})</button></div>` : ''}
+    ${canRequestCsv() && f !== 'noso' ? `<div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:-6px 0 10px;"><span class="cell-sub">${state.xCsvSos.length} SO(s) in this view have PO-request details</span><button class="btn btn-ghost btn-sm" id="x_csv_all" ${state.xCsvSos.length ? '' : 'disabled'}>Download details CSV (all ${state.xCsvSos.length})</button></div>` : ''}
     ${f === 'risk' ? `<div class="cell-sub" style="margin:-6px 0 10px;">${state.xRiskRule ? `Showing SOs with: <b>${xe(RISK_RULES[state.xRiskRule].label)}</b> · <button class="btn-text" data-xrisk-clear="1">Show every delay risk</button>` : 'SOs with at least one production delay risk on an MFPL factory PO raised since ' + fmtDate(riskGoLive()) + '. Hover a pill for the reason.'}</div>` : ''}
-    ${f === 'unmatched' && canUnm ? unmatchedView() : `<div class="card table-wrap"><table class="grid-table">
+    ${f === 'noso' ? noSoView() : f === 'unmatched' && canUnm ? unmatchedView() : `<div class="card table-wrap"><table class="grid-table">
       <thead><tr><th></th><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Value (pre-GST)</th><th>PO status</th></tr></thead>
       <tbody>${shown.map(({h, st}) => {
         const lines = (LINES_BY_SO[h.so] || []).slice().sort((a,b) => (a.po||'~').localeCompare(b.po||'~'));
@@ -9752,7 +9752,7 @@ function unapplyLink(k){
   l.cov = Math.max(0, +(l.cov - (+k.qty || 0)).toFixed(3));
   if (rt.addPo) l.pos = (l.pos || []).filter(p => p !== k.po); if (rt.addCode) l.poCodes = (l.poCodes || []).filter(c => c !== k.code);
   l.how = rt.how; const o = ORDER_BY_ID[rt.oid];
-  if (o){ delete o.soLineKey; if (rt.moved && o.movedFrom){ const cur = LINES_BY_SO[o.so] || []; const j = cur.indexOf(o); if (j >= 0) cur.splice(j, 1); o.so = o.movedFrom; o.dpiLinked = !!DPI_BY_SO[o.so]; delete o.movedFrom; (LINES_BY_SO[o.so] = LINES_BY_SO[o.so] || []).push(o); } }
+  if (o){ delete o.soLineKey; if (rt.moved && o.movedFrom != null){ const cur = LINES_BY_SO[o.so] || []; const j = cur.indexOf(o); if (j >= 0) cur.splice(j, 1); o.so = o.movedFrom; o.dpiLinked = !!DPI_BY_SO[o.so]; delete o.movedFrom; if (o.so) (LINES_BY_SO[o.so] = LINES_BY_SO[o.so] || []).push(o); } }
 }
 LINKS.filter(k => k.kind === 'manual').forEach(applyLink);
 // 4 · sales' PO requests, then automatic linking to PO lines that arrived after the request
@@ -9963,6 +9963,57 @@ extraWiring.push(() => {
   by('[data-xpo-unraise]').forEach(b => b.addEventListener('click', () => { const o = ORDERS.find(x => x.id === b.dataset.xpoUnraise); if (!o || o.lifecycle !== 'po_raised') return; o.lifecycle = 'submitted'; o.poRaisedMarked = null; o.notFound = false; renderAll(); }));
 });
 
+// ---- "POs without SOs" (29 Dec 2026, JK): POs in PO Summary with no sales order behind them, one row per PO.
+// A line counts when both SO columns are blank, or hold text that isn't an ERP SO number (e.g. "W73", an old SO number, a PO
+// number). A real SO number that just isn't in Daily PI Revenue does have a parent SO, so it is not listed here (supply sees
+// it under Unmatched). A line supply has linked to an SO drops off the list.
+const ERP_SO_KIND = new Set(['311'].concat(X.dpi.map(h => String(h.so).slice(0, 3))));   // SO numbers start with the ERP's document code
+const soRefs = l => uq([l.storeSo, l.so].map(v => String(v || '').trim().replace(/^'+/, '')).filter(v => v && v !== '0'));
+const isErpSo = v => /^\d{13,}$/.test(v) && ERP_SO_KIND.has(v.slice(0, 3));
+let NOSO_IDS = null;   // line id -> text typed in the SO columns; source data only changes on reload
+function noSoPos(){
+  if (!NOSO_IDS){ NOSO_IDS = new Map(); ORDERS.forEach(o => { if (o.appNative || !o.po) return;
+    const src = PL_BY_KEY[plKey(o.po, o.sku)] || [], refs = uq(src.flatMap(soRefs));
+    if (src.length && !src.some(l => l.linkSo) && !refs.some(isErpSo)) NOSO_IDS.set(o.id, refs.join(', ')); }); }
+  const m = {};
+  NOSO_IDS.forEach((ref, id) => { const o = ORDER_BY_ID[id]; if (!o || o.dpiLinked) return;   // dpiLinked: linked to an SO by supply since
+    const pl = PL_BY_KEY[plKey(o.po, o.sku)][0];
+    const p = m[o.po] = m[o.po] || { po:o.po, date:o.poRaisedDate || '', supplier:o.supplier || '', customer:'', refs:[], lines:[] };
+    p.lines.push(o); if (ref && !p.refs.includes(ref)) p.refs.push(ref); if (!p.customer && pl.customer) p.customer = pl.customer; });
+  return Object.values(m).sort((a, b) => b.date.localeCompare(a.date) || b.po.localeCompare(a.po));
+}
+function noSoProgress(p){
+  const fl = p.lines.filter(factoryLine); if (!fl.length) return '<span class="cell-sub">Not a factory product PO</span>';
+  const jc = fl.filter(o => xJcCards(o).length).length, pk = fl.filter(xQcPacked).length;
+  return `${jc} of ${fl.length} line${fl.length === 1 ? '' : 's'} on a job card<div class="cell-sub">${pk} packed</div>`;
+}
+function noSoView(){
+  const q = (state.xPoSearch || '').trim().toLowerCase(), all = noSoPos();
+  const rows = !q ? all : all.filter(p => [p.po, p.supplier, p.customer, p.refs.join(' ')].concat(p.lines.map(o => o.sku + ' ' + o.article)).join(' ').toLowerCase().includes(q));
+  const limit = state.xPoLimit || 100; state.xNoSoRows = rows;
+  return `<div class="cell-sub" style="margin:-6px 0 10px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;"><span>POs in PO Summary that were raised without a sales order (data of ${fmtDate(BUILT)}). PO Summary doesn't say whether a PO is finished, so old ones stay listed.${['supply','admin'].includes(state.role) ? ` To tie one raised from ${fmtDate(riskGoLive())} to an SO, use Unmatched.` : ''}</span>
+      <button class="btn btn-ghost btn-sm" id="x_noso_csv" ${rows.length ? '' : 'disabled'} title="One row per article on the POs in this view">Download lines CSV (${rows.length} PO${rows.length === 1 ? '' : 's'})</button></div>
+    <div class="card table-wrap"><table class="grid-table">
+      <thead><tr><th></th><th>PO / Supplier</th><th>PO date</th><th>Articles</th><th>Sales order</th><th>Factory progress</th></tr></thead>
+      <tbody>${rows.slice(0, limit).map(p => { const k = 'po:' + p.po, open = state.soExpanded.has(k), names = uq(p.lines.map(o => o.article).filter(Boolean));
+        return `<tr class="clickable" data-so-toggle="${xe(k)}">
+          <td class="mono">${open ? '−' : '+'}</td>
+          <td><div class="cell-primary">${xe(p.po)}</div><div class="cell-sub">${xe(p.supplier || 'No supplier in PO Summary')}${p.customer ? ' · ' + xe(p.customer) : ''}</div></td>
+          <td>${fmtDate(p.date)}</td>
+          <td>${p.lines.length} line${p.lines.length === 1 ? '' : 's'}<div class="cell-sub">${xe(names.slice(0, 2).join(', '))}${names.length > 2 ? ` and ${names.length - 2} more` : ''}</div></td>
+          <td>${p.refs.length ? `<span class="pill warn"><span class="dot"></span>Not an ERP SO</span><div class="cell-sub">Typed on the PO: ${xe(p.refs.join(', '))}</div>` : '<span class="pill neutral"><span class="dot"></span>None</span>'}</td>
+          <td>${noSoProgress(p)}</td></tr>
+          ${open ? `<tr><td colspan="6" style="padding:0;">${renderSoLineSubTable(p.lines)}</td></tr>` : ''}`; }).join('')
+        || `<tr><td colspan="6"><div class="empty-note">${q ? 'No POs match.' : 'Every PO in PO Summary has a sales order.'}</div></td></tr>`}</tbody>
+    </table></div>
+    ${rows.length > limit ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${limit} of ${rows.length} — search to narrow it down.</span><button class="btn btn-ghost btn-sm" id="x_po_more">Show 100 more</button></div>` : ''}`;
+}
+extraWiring.push(() => { const b = document.getElementById('x_noso_csv'); if (!b) return;
+  const safe = v => /^[=+\-@]/.test(String(v || '')) ? "'" + v : v;   // typed text must not run as an Excel formula
+  b.addEventListener('click', () => { const pos = state.xNoSoRows || [];
+    const rows = pos.flatMap(p => p.lines.map(o => { const j = factoryLine(o) ? xJcInfo(o) : null;
+      return [xlText(p.po), p.date, safe(p.supplier), safe(NOSO_IDS.get(o.id)), safe(o.sku), safe(o.article), o.poQty, o.uom, factoryLine(o) ? 'Yes' : '', j ? j.card : '', j ? j.lab : factoryLine(o) ? 'No job card yet' : '']; }));
+    downloadCsv(`POs-without-SOs-${pos.length}-${todayStr()}.csv`, [['PO Number', 'PO Date', 'Supplier', 'Typed in place of the SO', 'Article Code', 'Article Name', 'PO Qty', 'UOM', 'MFPL Factory Line', 'Job Card', 'Job Card Stage'], ...rows].map(r => r.map(csvCell).join(',')).join('\r\n')); }); });
 // ---- Unmatched view (PO Progress › Unmatched, supply and admin)
 function unmatchedView(){
   const q = srcQueue(); const ed = ['supply','admin'].includes(state.role) && canEditSection('confirmations', state.role);
@@ -16833,7 +16884,7 @@ function xPoLinesCsv(){
 const _rolFb = renderOrdersList;
 renderOrdersList = function(){
   const h = _rolFb.apply(this, arguments);
-  if (state.xPoFilter === 'xcat' || state.xPoFilter === 'unmatched') return h;
+  if (['xcat', 'unmatched', 'noso'].includes(state.xPoFilter)) return h;
   const n = (state.xPoViewSos || []).length;
   const btn = `<button class="btn btn-ghost btn-sm" id="xPoLinesCsv" ${n ? '' : 'disabled'} title="One row per SKU line of the sales orders in this view">Download lines CSV (${n} SO${n === 1 ? '' : 's'})</button>`;
   const i = h.indexOf('<button class="btn btn-ghost btn-sm" id="x_csv_all"');
