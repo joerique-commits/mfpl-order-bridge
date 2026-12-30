@@ -150,6 +150,9 @@ export async function applyChanges(kv, changes, actor, who) {
     doc.recs = doc.recs || {};
     let dirty = false;
     for (const ch of list) {
+      // 30 Dec 2026: a second copy of an activity event (key <id>_2, _3 …) is acknowledged but not stored. Pages opened before
+      // the fix in index.html still send them; without this they would go on until everyone has reloaded.
+      if (ch.s === ACT_STORE && ch.v && ch.v.id != null && ch.k !== String(ch.v.id)) { ok.push({ s: ch.s, bk: ch.bk, k: ch.k, ver: (ch.ver || 0) + 1 }); continue; }
       const cur = doc.recs[ch.k];
       const curVer = cur ? cur.ver : 0;
       if ((ch.ver || 0) !== curVer) { conflicts.push({ s: ch.s, bk: ch.bk, k: ch.k, cur: cur || null }); continue; }
