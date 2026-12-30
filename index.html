@@ -10487,6 +10487,14 @@ function dlAutoAccept(){
   });
 }
 const _raDl = renderAll; renderAll = function(){ try { dlAutoAccept(); } catch(e){ console.error('dl auto', e); } return _raDl.apply(this, arguments); };
+// the date in force was set by the 20-day rule and nobody has confirmed it since (JK, 30 Dec: such a date is not a committed one)
+const dlIsAuto = o => factoryLine(o) && o.factoryDateSource === 'auto' && !!o.productionDeadline && effF(o) === o.productionDeadline && (PO_DL[o.po] || {}).date !== o.productionDeadline;
+function dlConfirmAuto(t){
+  t.lines.filter(dlIsAuto).forEach(o => {
+    (o.deadlineHistory = o.deadlineHistory || []).push({ oldValue:o.productionDeadline, newValue:o.productionDeadline, reason:`Factory confirmed the date set by the ${DL_WINDOW}-day rule`, proposedBy:actingUserName(), proposedAt:nowIso(), decision:'agreed', decidedBy:actingUserName(), decidedAt:nowIso() });
+    o.factoryDateSource = 'agreed'; o.productionDeadlineSetBy = actingUserName(); o.productionDeadlineSetAt = nowIso();
+  });
+}
 // ---- targets: a SKU line or a whole PO
 const tSku = o => ({ type:'sku', key:'sku:' + o.id, o, po:o.po, so:o.so, lines:[o] });
 const tPo = (po, lines) => ({ type:'po', key:'po:' + po, po, so:(lines[0] || {}).so || '', lines });   // read-only: PO_DL records are only created when something is written
@@ -10569,6 +10577,8 @@ function negBox(t){
     const unconfirmedWithClient = t.lines.filter(o => factoryLine(o) && !effF(o) && o.committedDeadline);
     if (can === 'propose' && unconfirmedWithClient.length) out.push(`<button class="btn btn-primary btn-sm" data-xneg-act="${xe(t.key)}|agree">${t.type === 'sku' ? `Agree to ${fmtCv(t.o.committedDeadline)}` : `Agree to the committed dates for ${unconfirmedWithClient.length} SKU(s)`}</button>`);
     if (can === 'propose') out.push(`<button class="btn-text" data-xneg-open="${xe(t.key)}|propose">${t.type === 'po' ? 'Propose a date for the whole PO' : 'Propose a date'}</button>`);
+    const autoL = isFactorySide ? t.lines.filter(dlIsAuto) : [];
+    if (autoL.length) out.push(`<button class="btn btn-primary btn-sm" data-xneg-act="${xe(t.key)}|confirmauto" title="Set by the ${DL_WINDOW}-day rule. Until the factory confirms it, the order is left out of the money forecast.">${t.type === 'sku' ? 'Confirm this date' : `Confirm the ${DL_WINDOW}-day rule dates for ${autoL.length} SKU(s)`}</button>`);
     if (can === 'deviation') out.push(`<button class="btn-text" data-xneg-open="${xe(t.key)}|propose">${t.type === 'po' ? 'Request a deviation for the PO' : 'Request a deviation'}</button>`);
     if (can === 'admin') out.push(`<button class="btn-text" data-xneg-open="${xe(t.key)}|propose">Propose a revised date (admin)</button>`);
     if (can === 'locked') out.push(`<span class="cell-sub">Deviation closed — ${DL_LOCK} days or less to the confirmed date</span>`);
@@ -10584,6 +10594,7 @@ function dlStatusPill(o){
   if (!factoryLine(o)) return '<span class="pill neutral"><span class="dot"></span>Not a factory line</span>';
   const n = o.deadlineNeg || (PO_DL[o.po] || {}).neg;
   if (n) return `<span class="pill warn"><span class="dot"></span>${n.status === 'awaiting_sales' ? 'With sales' : 'With factory'}${n.kind === 'deviation' ? ' · deviation' : n.kind === 'admin' ? ' · admin revision' : ''}</span>`;
+  if (dlIsAuto(o)) return `<span class="pill warn"><span class="dot"></span>Set by the ${DL_WINDOW}-day rule · not confirmed</span>`;
   if (effF(o)) { const src = o.factoryOverPo && o.productionDeadline ? 'own date, after the PO date' : (PO_DL[o.po] || {}).date && (!o.productionDeadline || PO_DL[o.po].date <= o.productionDeadline) ? 'PO limit' : ({ auto:'20-day rule', agreed:'agreed', negotiated:'negotiated' })[o.factoryDateSource] || 'confirmed'; return `<span class="pill good"><span class="dot"></span>Confirmed · ${src}</span>`; }
   const lf = dlInScope(o) ? DL_WINDOW - dlAge(o) : null;
   return `<span class="pill neutral"><span class="dot"></span>Awaiting factory${lf != null && lf >= 0 ? ' · ' + lf + ' day(s) left' : ''}</span>`;
@@ -10774,6 +10785,7 @@ extraWiring.push(() => {
     const [key, act] = b.dataset.xnegAct.split('|'); const t = tFromKey(key); if (!t) return; const n = negOf(t);
     const me = { by:actingUserName(), role:state.role, at:nowIso() };
     if (act === 'agree'){ if (dlCanStart(t) === 'propose') dlAgree(t); }
+    else if (act === 'confirmauto'){ if (['production', 'admin'].includes(state.role) && !n) dlConfirmAuto(t); }
     else if (act === 'accept' && n && n.status === 'awaiting_sales'){ n.rounds.push(Object.assign({ side:'sales', act:'accept' }, me)); closeNeg(t, lastProp(n).date, 'accepted by sales'); }
     else if (act === 'accept_counter' && n && n.status === 'awaiting_factory'){ n.rounds.push(Object.assign({ side: state.role === 'admin' ? 'admin' : 'factory', act:'accept' }, me)); closeNeg(t, lastCounter(n).date, "sales' date accepted"); }
     else if (act === 'withdraw' && n && n.status === 'awaiting_sales'){ n.status = 'withdrawn'; n.closedAt = nowIso(); if (t.type === 'sku'){ (t.o.deadlineNegHistory = t.o.deadlineNegHistory || []).push(n); t.o.deadlineNeg = null; } else { const r = poRecFor(t); r.negHistory.push(n); r.neg = null; } }
@@ -12253,7 +12265,7 @@ const soCompletion = so => { const fl = confirmedLines(so).filter(factoryLine); 
 const flushDue = h => h ? Math.max(0, (h.total || 0) - (h.collected || 0)) : 0;
 const flushDueEx = h => h ? Math.max(0, (h.value || 0) - (h.collectedExTax || 0)) : 0;   // the same before GST, only for netting against vendor payables
 const pfKey = () => state.module === 'flushout' ? 'xFl' : 'xPf';
-const pf = () => (state[pfKey()] = state[pfKey()] || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim0:10, lim2:10, lim3:10, lim4:10 });
+const pf = () => (state[pfKey()] = state[pfKey()] || { q:'', site:'', vendor:'', from:'', to:'', internal:true, view:'all', balOnly:true, exp1:new Set(), exp3:new Set(), vq1:'', q2:'', q3:'', q4:'', lim0:10, lim2:10, lim3:10, lim4:10, limA:10, limR:10, limC:10 });
 const inRange = (d, f) => (!f.from || (d && d >= f.from)) && (!f.to || (d && d <= f.to));
 const rupees = n => fmtRupees(Math.round(n || 0));
 // One shared computation for the render and for CSV export, so a download always matches what the filters (global + per-table search) describe —
@@ -16345,24 +16357,29 @@ function xProjCompute(){
   });
   // ---- flush out (money in): what the client still has to pay on each open SO, as one amount (JK, 28 Dec). It is dated only when every PO is raised and
   // every factory item has a committed date, at the last of them: clients pay for a finished order, and part deliveries are not assumed. A dispatch
-  // that is booked or has left is a fact, so it dates the balance too (Dispatch Day asks for all of it). The total equals the Flush out amount box.
-  // trust: out (already started), book, all (every item dated), late (date passed, nothing left), open (dates not closed on every item).
+  // for the whole order, or one that has left, is a fact, so it dates the balance too (Dispatch Day asks for all of it). The total equals the Flush out amount box.
+  // trust: out (already started), book, all (every item dated), late (date passed, nothing left); left undated, so not forecast: auto (a date is only the
+  // 20-day rule's), part (the booking leaves items behind), open (dates not closed on every item). A packed item needs no date. JK, 30 Dec.
   const dispBy = {}, startBy = {}, bookBy = {}, first = (m, so, d) => { if (so && d && (!m[so] || d < m[so])) m[so] = d; };
   (X.dispatches || []).forEach(d => { if (!/cancel|reject/i.test(d.status || '')){ dispBy[d.so] = (dispBy[d.so] || 0) + (d.grossPreGst || 0); first(startBy, d.so, d.date || today); } });
   (SLOT_BOOKINGS || []).forEach(b => { if (b.type !== 'dispatch' || /reject|cancel/i.test(b.status || '')) return;
     const so = b.so || String(b.orderId || '').split('__')[0];
     if (/dispatched|delivered|completed/.test(b.status || '')) first(startBy, so, String(b.dispatchedAt || '').slice(0, 10) || b.date || today); else first(bookBy, so, b.date); });
+  const packedIdx = xCatIndex().byLine;
   SELECTABLE.forEach(h => {
     const so = h.so, amt = flushDue(h); if (amt <= 0.5) return;
     const ls = linesBySo[so] || [], base = { kind:'flush', dir:1, so, vendor:'', soValue:h.value, dispatched:dispBy[so] || 0, factory:soF[so] || null, amount:amt, amountEx:flushDueEx(h), booked:!!bookBy[so], po:[...new Set(ls.map(o => o.po))].join(', ') };
     const add = (trust, x) => items.push(Object.assign(base, { trust }, x));
-    const full = poStatusOf(h).key === 'full', fl = ls.filter(isFactoryLine), undated = fl.filter(o => !effF(o)).length;
+    const full = poStatusOf(h).key === 'full', fl = ls.filter(isFactoryLine), need = fl.filter(o => !(packedIdx.get(o.id) || {}).packed), undated = need.filter(o => !effF(o)).length, auto = need.filter(dlIsAuto).length;
     if (startBy[so]) return add('out', { date:today, overdue:true, was:startBy[so] < today ? startBy[so] : today,
       basis:h.value && h.value - (dispBy[so] || 0) <= 0.5 ? 'Fully dispatched, balance not collected' : 'First dispatch was on ' + fmtDate(startBy[so]) + ', balance not collected' });
-    const last = full && fl.length && !undated ? fl.map(effF).sort().pop() : null;
+    if (bookBy[so]){ const arts = soArticles(so), left = arts.filter(a => a.qty - heldQty(so, a.code, 'dispatch') > 1e-9);
+      if (left.length){ base.booked = false; return add('part', { date:null, overdue:false, basis:`Dispatch booked for ${fmtDate(bookBy[so])}, but ${left.length} of ${arts.length} item(s) are not fully on it` }); } }
+    const last = full && fl.length && !undated ? (need.length ? need : fl).map(effF).filter(Boolean).sort().pop() || null : null;
     if (last) base.factory = last;
+    if (last && auto && !bookBy[so]) return add('auto', { date:null, overdue:false, basis:`Date set by the ${DL_WINDOW}-day rule on ${auto} of ${fl.length} factory item(s), not confirmed by the factory` });
     const d = bookBy[so] ? due(bookBy[so], 'First dispatch booking') : last ? due(xpWorkDays(last, 5), 'Last factory date + 5 working days') : null;
-    if (!d) return add('open', { date:null, overdue:false, basis:!full ? (ls.length ? 'POs not raised for every item' : 'No PO raised yet') : fl.length ? `${undated} of ${fl.length} factory item(s) have no committed date` : 'No dispatch booking yet (no factory item, so no factory date)' });
+    if (!d) return add('open', { date:null, overdue:false, basis:!full ? (ls.length ? 'POs not raised for every item' : 'No PO raised yet') : undated ? `${undated} of ${fl.length} factory item(s) have no committed date` : fl.length ? 'Every factory item is packed, but there is no dispatch booking' : 'No dispatch booking yet (no factory item, so no factory date)' });
     add(d.overdue ? 'late' : bookBy[so] ? 'book' : 'all', d);
   });
   const fabOpening = (X.openingPayables || []).filter(v => /fabric/i.test(v.vertical || '')).reduce((s, v) => s + (v.closingTaxable || 0), 0);
@@ -16420,7 +16437,7 @@ function xProjView(){
         <td><div class="cell-primary">${xe(x.so)}</div><div class="cell-sub">${xe((DPI_BY_SO[x.so] || {}).customer || '')}</div></td><td class="mono">${xe(x.po)}</td><td>${xe(x.vendor || '')}</td>
         <td class="num">${x.dir < 0 ? '−' : ''}${fmtRupees(Math.round(x.amount))}${x.kind === 'flush' ? `<div class="cell-sub">incl. GST · order value ${fmtRupees(Math.round(x.soValue || 0))}</div>` : ''}</td><td class="cell-sub">${xe(x.basis)}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty-note">Nothing here.</div></td></tr>'}</tbody></table></div>
     ${list.length > lim ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${list.length}.</span><button class="btn btn-ghost btn-sm" id="xpMore">Show 50 more</button></div>` : ''}
-    <div class="cell-sub" style="margin-top:14px;line-height:1.6;"><b>Rules.</b> Fabric: POs from fabric vendors (InvoicedOS "Furniture Fabrics") in metres or sq ft, on an SO that has an MFPL PO; balance = PO value − payments against that PO; due 30 days after the SO's first MFPL PO; once that has passed, 21 days before the factory date; then overdue. MFPL: each PO's payments allocated oldest PO first; at least 50% due 30 days before its earliest factory date; the rest when its last line flushes out. Flush out amount: Total PI Value (incl. GST) less Total Collection, as one amount per SO. It is dated by the SO's first Last Mile dispatch booking, otherwise by its last factory date + 5 working days (Mon–Sat), and only once every PO is raised and every factory item has a committed date. Until then the whole SO is under "No date yet", because part deliveries are not assumed. An SO whose first dispatch has already left with a balance still unpaid is under Overdue.</div>`;
+    <div class="cell-sub" style="margin-top:14px;line-height:1.6;"><b>Rules.</b> Fabric: POs from fabric vendors (InvoicedOS "Furniture Fabrics") in metres or sq ft, on an SO that has an MFPL PO; balance = PO value − payments against that PO; due 30 days after the SO's first MFPL PO; once that has passed, 21 days before the factory date; then overdue. MFPL: each PO's payments allocated oldest PO first; at least 50% due 30 days before its earliest factory date; the rest when its last line flushes out. Flush out amount: Total PI Value (incl. GST) less Total Collection, as one amount per SO. It is dated by the SO's first Last Mile dispatch booking, otherwise by its last factory date + 5 working days (Mon–Sat), and only once every PO is raised and every factory item is packed or has a committed date. Until then the whole SO is under "No date yet", because part deliveries are not assumed. A date set by the 20-day rule doesn't count until the factory confirms it, and a booking for part of the order doesn't date the balance. An SO whose first dispatch has already left with a balance still unpaid is under Overdue.</div>`;
 }
 function xpCsv(){
   const q = v => `"${xlFix(v).replace(/"/g, '""')}"`;
@@ -16437,7 +16454,8 @@ const FL_BLOCK = [['out', 'Dispatch started, balance not collected', 'Sales'], [
   ['fab', 'Fabric not in', 'Supply'], ['date', 'No factory date', 'Factory'], ['prod', 'Being made, nothing missing', 'Factory'], ['qc', 'Packed, QC report not ticked', 'Supply'],
   ['item', 'Items not in the warehouse yet', 'Supply'], ['ready', 'Ready, no dispatch booking', 'Sales'], ['book', 'Dispatch booked', 'On its way']];
 const FL_TRUST = [['out', 'Already due', 'the first dispatch has left, so the balance should be in'], ['book', 'Dispatch booked', 'the firmest date we have'], ['all', 'Committed date on every item', 'counted at the last date + 5 working days'],
-  ['late', 'Date has passed, nothing dispatched', 'needs a new date'], ['open', 'Not forecast: dates still open', 'at least one item has no PO or no committed date']];
+  ['late', 'Date has passed, nothing dispatched', 'needs a new date'], ['auto', 'Not forecast: date set by the 20-day rule', 'the factory has not confirmed it'],
+  ['part', 'Not forecast: part dispatch booked', 'the booking leaves items behind'], ['open', 'Not forecast: dates still open', 'at least one item has no PO or no committed date']];
 let FL_CACHE = null;
 function flClass(){
   if (FL_CACHE) return FL_CACHE;
@@ -16463,6 +16481,42 @@ const _raFl = renderAll; renderAll = function(){ FL_CACHE = null; return _raFl.a
 // Finished orders with no dispatch booking. all = every item left can go; qc = every item left is ready or packed, waiting only for supply's QC tick.
 // Part-ready orders are left out on purpose (JK, 28 Dec): part deliveries are not assumed.
 const FL_READY = { all:['good', 'Ready'], qc:['neutral', 'QC report first'] };
+// ---- Dates to chase (JK, 30 Dec): every order kept out of the forecast, what is missing on it and which team has to act. It covers old POs too, which the
+// reminders and the 20-day rule skip (dlInScope); nothing is dated automatically here.
+const FL_TEAMS = ['Sales', 'Factory', 'Supply'];
+function flChase(rows){
+  const I = xCatIndex();
+  return rows.filter(r => ['open', 'auto', 'part'].includes(r.trust)).map(r => {
+    const so = r.h.so, m = [], add = (team, what, o) => m.push({ team, what, o:o || null });
+    if (poStatusOf(r.h).key !== 'full'){
+      productLines(so).map(l => ({ l, k:soLineState(l) })).filter(x => needsPo(x.k)).forEach(({ l, k }) => k.kind === 'inprogress' ? add('Supply', 'Raise the PO', { sku:l.code, article:l.name }) : add('Sales', 'Send the PO request', { sku:l.code, article:l.name }));
+      if (!m.length) add('Supply', 'Raise the PO');
+    }
+    confirmedLines(so).filter(factoryLine).filter(o => !(I.byLine.get(o.id) || {}).packed).forEach(o => {   // a packed item needs no date any more
+      const n = o.deadlineNeg || (PO_DL[o.po] || {}).neg;
+      if (dlIsAuto(o)) add('Factory', 'Confirm the date the 20-day rule set', o);
+      else if (effF(o)) return;
+      else if (n) add(n.status === 'awaiting_sales' ? 'Sales' : 'Factory', n.status === 'awaiting_sales' ? 'Answer the proposed date' : 'Answer the date sales suggested', o);
+      else if (o.committedDeadline) add('Factory', 'Agree or propose the factory date', o);
+      else add('Sales', 'Enter the client date', o);
+    });
+    if (!m.length) r.trust === 'part' ? add('Sales', 'Book the rest of the order, or collect the balance before the part dispatch') : r.b === 'qc' ? add('Supply', 'Tick the QC report') : r.b === 'item' ? add('Supply', 'Get the items to the warehouse') : add('Sales', 'Request a dispatch slot');
+    const g = {}; m.forEach(x => { const k = x.team + '|' + x.what; (g[k] = g[k] || { team:x.team, what:x.what, n:0 }).n += x.o ? 1 : 0; });
+    return { ...r, miss:m, groups:Object.values(g).sort((a, b) => FL_TEAMS.indexOf(a.team) - FL_TEAMS.indexOf(b.team)), teams:FL_TEAMS.filter(t => m.some(x => x.team === t)), old:m.filter(x => x.o && x.o.po && factoryLine(x.o) && !dlInScope(x.o)).length };
+  });
+}
+function flChaseHtml(all){
+  const f = pf(), C = flChase(all), team = f.chTeam || '', rows = C.filter(r => !team || r.teams.includes(team)), lim = f.limC || 10, of = t => C.filter(r => r.teams.includes(t));
+  return `
+    <div class="group-label" style="margin-top:22px;">3 · Dates to chase <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— orders kept out of the forecast, largest amount first</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">${C.length} order(s), ${rupees(flTotal(C))}. An order comes into the forecast once every line here is cleared. An order that waits on two teams is listed under both. Old POs are included, although the app sends no reminders for POs dated before ${fmtDate(riskGoLive())}. Click an order to open it where the date is entered.</div>
+    <div class="toolbar" style="margin-bottom:8px;"><div class="filter-row">${[['', 'All teams', C]].concat(FL_TEAMS.map(t => [t, t, of(t)])).map(([k, l, rs]) => `<button class="filter-chip" data-fl-team="${k}" aria-pressed="${team === k}">${l} (${rs.length}) · ${rupees(flTotal(rs))}</button>`).join('')}</div>
+      <button class="btn btn-ghost btn-sm" id="x_fl_csv2" title="One row per missing item">Download CSV</button></div>
+    <div class="card table-wrap"><table class="grid-table"><thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Who has to act</th><th class="num">Order value (before GST)</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
+      <tbody>${rows.slice(0, lim).map(r => `<tr class="clickable" data-fl-chase="${xe(r.h.so)}|${r.teams.join() === 'Factory' ? 1 : 0}"><td><div class="cell-primary">${r.h.so}</div><div class="cell-sub">${xe(r.h.customer)}</div></td><td>${fmtDate(r.h.date)}</td><td>${xe(r.h.city || '')}</td>
+        <td>${r.groups.filter(g => !team || g.team === team).map(g => `<div style="margin-bottom:3px;"><b>${g.team}:</b> ${g.what}${g.n ? ` <span class="cell-sub">(${g.n} item${g.n === 1 ? '' : 's'})</span>` : ''}</div>`).join('')}${r.trust === 'part' ? `<div class="cell-sub">${xe(r.x.basis)}</div>` : ''}${r.old ? `<div class="cell-sub">${r.old} item${r.old === 1 ? '' : 's'} on old POs, so no reminders</div>` : ''}</td>
+        <td class="num">${rupees(r.h.value)}</td><td class="num"><strong>${rupees(r.amt)}</strong></td></tr>`).join('') || '<tr><td colspan="6"><div class="empty-note">Nothing to chase with these filters.</div></td></tr>'}</tbody></table></div>${flMore(rows.length, lim, 'limC')}`;
+}
 function flData(sos){
   const C = flClass(), rows = sos.map(x => C[x.h.so]).filter(Boolean).sort((a, b) => b.amt - a.amt);
   const ready = rows.filter(r => r.b !== 'book' && !/^Fully dispatched/.test(r.x.basis) && r.done && r.arts.length && r.arts.every(a => a.ready || a.qc)).map(r => ({ ...r, st:r.arts.every(a => a.ready) ? 'all' : 'qc' }));
@@ -16486,9 +16540,10 @@ function flAnalytics(sos, only){   // only: just table 3, for sales
     <div class="toolbar" style="margin-bottom:8px;justify-content:flex-end;"><button class="btn btn-ghost btn-sm" id="x_fl_csv1">Download CSV (tables 1 and 2)</button></div>
     ${table('b', FL_BLOCK, ['Step', 'Whose move'], 'b')}
     <div class="group-label" style="margin-top:22px;">2 · How far to trust the forecast <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— what each order's expected date rests on</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;"><b>${pc(firm)}</b> of the flush out amount has a dispatch booking, or a committed factory date on every factory item. An order with even one date still open is not forecast, because clients pay for a finished order. Bought-in items have no committed date in the app, so they are not checked here. An order the COO let out part-paid, or whose shortfall accounts wrote off, still shows as already due.</div>
+    <div class="cell-sub" style="margin:-4px 0 8px;"><b>${pc(firm)}</b> of the flush out amount has a dispatch booking, or a committed factory date on every factory item. The rows marked "Not forecast" are left out, because clients pay for a finished order; table 3 shows who has to act on them. Bought-in items have no committed date in the app, so they are not checked here. An order the COO let out part-paid, or whose shortfall accounts wrote off, still shows as already due.</div>
     ${table('t', FL_TRUST, ['Date rests on', 'What it means'], 'trust')}`}
-    <div class="group-label" style="margin-top:22px;">${only ? '' : '3 · '}Ready but not out <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— finished orders with no dispatch booking</span></div>
+    ${only ? '' : flChaseHtml(D.rows)}
+    <div class="group-label" style="margin-top:22px;">${only ? '' : '4 · '}Ready but not out <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— finished orders with no dispatch booking</span></div>
     <div class="cell-sub" style="margin:-4px 0 8px;">Ready to book: ${sm('all')} · Packed, waiting for supply's QC tick: ${sm('qc')}. Only orders where everything still to go is finished are listed. An order with any item still open is not here, even if some of its goods are ready.</div>
     <div class="toolbar" style="margin-bottom:8px;justify-content:flex-end;"><button class="btn btn-ghost btn-sm" id="x_fl_csv3">Download CSV</button></div>
     <div class="card table-wrap"><table class="grid-table"><thead><tr><th>Sales order / Customer</th><th>Site</th><th>Status</th><th class="num">Items to go</th><th class="num">Last packed</th><th>Next step</th><th class="num">Order value (before GST)</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
@@ -16504,6 +16559,13 @@ extraWiring.push(() => {
   const out = (name, rows) => downloadCsv(name, rows.map(r => r.map(csvCell).join(',')).join('\r\n')), D = () => flData(pfCompute().sos);
   const c1 = document.getElementById('x_fl_csv1'); if (c1) c1.addEventListener('click', () => out('flush-out-analytics.csv', [['SO', 'Customer', 'Site', 'SO date', 'Step', 'Whose move', 'Waiting for', 'Date rests on', 'Money expected', 'Overdue', 'Why this date', 'Order value (before GST)', 'Flush out amount (incl GST)']]
     .concat(D().rows.map(r => [r.h.so, r.h.customer, r.h.city, r.h.date, flLabel(r.b), FL_BLOCK.find(d => d[0] === r.b)[2], r.why, FL_TRUST.find(d => d[0] === r.trust)[1], r.x.date || '', r.x.overdue ? 'Yes' : '', r.x.basis, Math.round(r.h.value), Math.round(r.amt)]))));
+  document.querySelectorAll('[data-fl-team]').forEach(b => b.addEventListener('click', () => { f.chTeam = b.dataset.flTeam; f.limC = 10; renderAll(); }));
+  document.querySelectorAll('[data-fl-chase]').forEach(r => r.addEventListener('click', () => { const [so, fac] = r.dataset.flChase.split('|');   // factory dates: Order Deadlines; client dates and PO requests: PO Progress Tracker
+    if ((fac === '1' || state.role === 'production') && canViewSection('deadlines', state.role)){ state.xDlF = null; state.xDlSearch = so; state.deadlinesExpanded.add(so); state.xDlPo = state.xDlPo || new Set(); confirmedLines(so).filter(factoryLine).forEach(o => state.xDlPo.add(so + '|' + o.po)); goTo('deadlines'); }
+    else { state.xPoSearch = so; state.xPoFilter = 'all'; state.soExpanded.add(so); goTo('confirmations'); } renderAll(); window.scrollTo(0, 0); }));
+  const c2 = document.getElementById('x_fl_csv2'); if (c2) c2.addEventListener('click', () => { const t = f.chTeam || '';
+    out('dates-to-chase.csv', [['SO', 'Customer', 'Site', 'SO date', 'Team', 'What to do', 'PO', 'PO date', 'SKU', 'Article', 'Client date', 'App sends reminders', 'Flush out amount of the whole SO (incl GST)']]
+      .concat(flChase(D().rows).flatMap(r => r.miss.filter(x => !t || x.team === t).map(x => { const o = x.o || {}, line = !!(o.po && x.o); return [r.h.so, r.h.customer, r.h.city, r.h.date, x.team, x.what, o.po || '', line ? poDateOf(o) || '' : '', o.sku || '', o.article || '', o.committedDeadline || '', line && factoryLine(o) ? (dlInScope(o) ? 'Yes' : 'No') : '', Math.round(r.amt)]; })))); });
   const c3 = document.getElementById('x_fl_csv3'); if (c3) c3.addEventListener('click', () => out('ready-but-not-out.csv', [['SO', 'Customer', 'Site', 'Status', 'Items to go', 'Days since last packed', 'Packed, QC report not ticked', 'Order value (before GST)', 'Flush out amount (incl GST)']]
     .concat(D().ready.map(r => [r.h.so, r.h.customer, r.h.city, FL_READY[r.st][1], r.arts.length, r.packedDays == null ? '' : r.packedDays, r.arts.filter(a => a.qc).map(a => a.name).join(', '), Math.round(r.h.value), Math.round(r.amt)]))));
 });
@@ -17969,7 +18031,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     // Values are shown only to admins and to people on the "Planning values" list (User Permissions › Menu visibility).
     // PO value to MFPL = the PO Summary "CP" of the line. CP is already the line total (qty × unit cost), pre-GST, so it is
     // not multiplied by qty again. Order value = the line's share of its SO's value before GST (PI taxable amount),
-    // split over all the SO's PO lines by cost. Flush out = the same share of what the client still has to pay, incl. GST (JK 28 Dec). Internal (IDC) stock
+    // split over all the SO's PO lines by cost. Flush out = the same share of what the client still has to pay, incl. GST (JK 28 Dec); Month forecast counts the whole SO once instead (JK 30 Dec). Internal (IDC) stock
     // orders have no client, so no flush out. Completed (Achieved) = QC report ticked AND packing done (JK: option b).
     const PV_KEY = 'ob_plan_values';
     const plMe = () => String((window.__OB && window.__OB.user && window.__OB.user.uid) || (state.currentUser && state.currentUser.id) || '');
@@ -18000,10 +18062,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
     function plMonth(){
       const open = plOpen(), money = plMoney(), today = todayStr(), cur = today.slice(0, 7);
       const keys = []; for (let i = 0; i < 6; i++){ const d = new Date(cur + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + i); keys.push(d.toISOString().slice(0, 7)); }
+      // Flush out (JK 30 Dec): each SO's whole balance once, in the month Flush Out Tracker expects it, not split over its lines. Same total as its Flush out amount box.
+      const flAt = {}, flOf = {}; if (money) xProjCompute().items.filter(x => x.kind === 'flush').forEach(x => { const k = !x.date ? 'nodate' : x.overdue ? 'late' : keys.includes(x.date.slice(0, 7)) ? x.date.slice(0, 7) : 'later'; flOf[x.so] = k; (flAt[k] = flAt[k] || {})[x.so] = x.amount; });
+      const flSum = k => Object.values(flAt[k] || {}).reduce((a, v) => a + v, 0);
       const B = [{ k:'late', label:'Overdue', note:'factory date already passed, not packed', col:'var(--critical)', f:L => L.F && L.F < today }]
         .concat(keys.map(k => ({ k, label:plMonthName(k), f:L => L.F && L.F >= today && L.F.slice(0, 7) === k })))
         .concat([{ k:'later', label:'Later', f:L => L.F && L.F.slice(0, 7) > keys[5] }, { k:'nodate', label:'No date', col:'var(--ink-faint)', f:L => !L.F }]);
-      B.forEach(b => { b.rows = open.filter(b.f); Object.assign(b, plSum(b.rows)); });
+      B.forEach(b => { b.rows = open.filter(b.f); Object.assign(b, plSum(b.rows), { flush:flSum(b.k) }); });
       // Full POs (JK 11 Dec): a PO is counted once, in the bucket of its LAST open line's date, i.e. the month it can be fully finished.
       // A PO with any open line that has no date goes to "No date".
       const poEnd = {}; open.forEach(L => { const p = poEnd[L.o.po] = poEnd[L.o.po] || { nd:false, F:'' }; if (!L.F) p.nd = true; else if (L.F > p.F) p.F = L.F; });
@@ -18014,6 +18079,8 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       const th = money ? '<th class="num">PO value to MFPL</th><th class="num">Order value</th><th class="num">Flush out</th>' : '';
       const td = m => money ? `<td class="num">${plL(m.cp)}</td><td class="num">${plL(m.val)}</td><td class="num">${plL(m.flush)}</td>` : '';
       const sos = {}; sel.rows.forEach(L => { (sos[L.o.so] = sos[L.o.so] || []).push(L); });
+      Object.keys(flAt[sel.k] || {}).forEach(so => { sos[so] = sos[so] || []; });   // money expected here, open work elsewhere or finished
+      const flCell = r => { const v = (flAt[sel.k] || {})[r.so], k = flOf[r.so]; return v ? plL(v) : '—' + (k && k !== sel.k ? `<div class="cell-sub">${k === 'nodate' ? 'not forecast yet' : 'in ' + xe(B.find(b => b.k === k).label)}</div>` : ''); };
       const soRows = Object.keys(sos).map(so => { const h = DPI_BY_SO[so] || {}, m = plSum(sos[so]), d = sos[so].map(L => L.F).filter(Boolean).sort();
         return { so, h, m, last:d.length ? d[d.length - 1] : null, owe:h.ic ? 0 : flushDue(h) }; })
         .sort((a, b) => (a.last || '9999').localeCompare(b.last || '9999'));
@@ -18027,13 +18094,13 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       <div class="card table-wrap" style="margin-top:12px;"><table class="grid-table"><thead><tr><th>Month</th><th class="num">SOs</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th class="num">Full POs</th><th class="num">Behind</th>${th}</tr></thead>
         <tbody>${B.map(b => `<tr class="clickable" data-pl-month="${b.k}" ${b === sel ? 'style="background:var(--surface-sunken);"' : ''}><td><div class="cell-primary">${xe(b.label)}</div>${b.note ? `<div class="cell-sub">${b.note}</div>` : ''}</td>
           <td class="num">${b.sos.size}</td><td class="num">${b.pos.size}</td><td class="num">${b.skus.size}</td><td class="num">${b.qty}</td><td class="num">${b.nFull}</td><td class="num">${b.behind ? `<span style="color:var(--critical)">${b.behind}</span>` : '—'}</td>${td(b)}</tr>`).join('')}
-        <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${Object.keys(poEnd).length}</td><td class="num">${m.behind}</td>${td(m)}`)(plSum(open))}</tr></tbody></table></div>
+        <tr><td class="cell-primary">All open</td>${(m => `<td class="num">${m.sos.size}</td><td class="num">${m.pos.size}</td><td class="num">${m.skus.size}</td><td class="num">${m.qty}</td><td class="num">${Object.keys(poEnd).length}</td><td class="num">${m.behind}</td>${td(m)}`)(Object.assign(plSum(open), { flush:B.reduce((a, b) => a + b.flush, 0) }))}</tr></tbody></table></div>
       <div class="cell-primary" style="margin:14px 0 6px;">${xe(sel.label)}: ${soRows.length} sales order${soRows.length === 1 ? '' : 's'}, latest factory date last</div>
       ${soRows.length ? `<div class="card table-wrap"><table class="grid-table"><thead><tr><th>SO</th><th>Customer</th><th class="num">POs</th><th class="num">SKUs</th><th class="num">Pieces</th><th>Last factory date</th>${th}${money ? '<th class="num">Flush out, whole SO</th>' : ''}</tr></thead>
-        <tbody>${soRows.slice(0, 200).map(r => `<tr class="clickable" data-pl-goso="${xe(r.so)}"><td class="mono">${xe(r.so)}</td><td>${xe(r.h.customer || sos[r.so][0].o.customer || '')}${r.h.ic || !r.h.so ? '<div class="cell-sub">Stock order, no client</div>' : ''}${r.m.behind ? `<div class="cell-sub" style="color:var(--critical)">${r.m.behind} behind</div>` : ''}</td>
-          <td class="num">${r.m.pos.size}${(n => n ? `<div class="cell-sub">${n} finish${n === 1 ? 'es' : ''} here</div>` : '')([...r.m.pos].filter(po => sel.fullPos.includes(po)).length)}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${td(r.m)}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+        <tbody>${soRows.slice(0, 200).map(r => `<tr class="clickable" data-pl-goso="${xe(r.so)}"><td class="mono">${xe(r.so)}</td><td>${xe(r.h.customer || (sos[r.so][0] ? sos[r.so][0].o.customer : '') || '')}${r.h.ic || !r.h.so ? '<div class="cell-sub">Stock order, no client</div>' : ''}${sos[r.so].length ? '' : `<div class="cell-sub">${sel.k === 'nodate' ? 'Its money is not forecast yet' : 'Only its money is expected here, no factory work'}</div>`}${r.m.behind ? `<div class="cell-sub" style="color:var(--critical)">${r.m.behind} behind</div>` : ''}</td>
+          <td class="num">${r.m.pos.size}${(n => n ? `<div class="cell-sub">${n} finish${n === 1 ? 'es' : ''} here</div>` : '')([...r.m.pos].filter(po => sel.fullPos.includes(po)).length)}</td><td class="num">${r.m.skus.size}</td><td class="num">${r.m.qty}</td><td>${r.last ? fmtDate(r.last) : '—'}</td>${money ? `<td class="num">${plL(r.m.cp)}</td><td class="num">${plL(r.m.val)}</td><td class="num">${flCell(r)}</td>` : ''}${money ? `<td class="num">${r.owe ? plL(r.owe) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
         ${soRows.length > 200 ? '<div class="cell-sub" style="margin-top:6px;">First 200 shown.</div>' : ''}` : '<div class="card empty-note" style="padding:16px;">Nothing in this month.</div>'}
-      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Order value is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. Flush out is the same share of what the client still has to pay today, including GST; "Flush out, whole SO" is all of it.' : ''}</div>`;
+      <div class="cell-sub" style="margin-top:10px;max-width:860px;">Click a sales order to open it in Order drill-down. Lines are counted in the month of their factory date (or client date minus ${DL_BUF} days when no factory date is agreed).${money ? ' PO value to MFPL is the PO line cost before GST. Order value is the line\'s share of its SO value before GST, split by cost across all the SO\'s PO lines. Flush out is what the client still has to pay, including GST, counted once for the whole SO in the month Flush Out Tracker expects it: when every item is finished. Orders that can\'t be forecast yet are under No date. The total covers every open SO with a balance, also those with no open factory work.' : ''}</div>`;
     }
 
     function plAchieved(){
@@ -18372,7 +18439,7 @@ window.__xcorr = { list:CORR, locks:xLocks, reopenActive, revisable, isFurn, fac
       dlStatusOf:() => dlStatusOf, dlDateOf:() => dlDateOf, dlInScope:() => dlInScope, dlAge:() => dlAge, riskGoLive:() => riskGoLive, riskIndex:() => riskIndex, lineRisks:() => lineRisks,
       jobCardOf:() => jobCardOf, xJcCards:() => xJcCards, xJcInfo:() => xJcInfo, xCatOn:() => xCatOn, xCatIndex:() => xCatIndex, xCatReason:() => xCatReason, xCatOwners:() => xCatOwners,
       ddList:() => ddList, ddFor:() => ddFor, ddBalance:() => ddBalance, ddComplete:() => ddComplete, ddMissing:() => ddMissing, clientDateFor:() => clientDateFor, heldQty:() => heldQty,
-      xSbLeft:() => xSbLeft, xSbDisp:() => xSbDisp, xProjCompute:() => xProjCompute, pfCompute:() => pfCompute, flClass:() => flClass, flData:() => flData, soCompletion:() => soCompletion, actEvents:() => actEvents,
+      xSbLeft:() => xSbLeft, xSbDisp:() => xSbDisp, xProjCompute:() => xProjCompute, pfCompute:() => pfCompute, flClass:() => flClass, flData:() => flData, flChase:() => flChase, dlIsAuto:() => dlIsAuto, soCompletion:() => soCompletion, actEvents:() => actEvents,
     };
     const VER = '2';
     const A = window.__obAsst = {
