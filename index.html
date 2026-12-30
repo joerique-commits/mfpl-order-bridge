@@ -6880,7 +6880,8 @@ function jcDayRead(raw, ref){
   let t = String(raw == null ? '' : raw).trim().toLowerCase();
   if (!t) return null;
   ref = ref || todayStr();
-  t = t.replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/\s*([\/\-.,])\s*/g, '$1').replace(/\s+/g, ' ');
+  t = t.replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/\s*([\/\-.,])\s*/g, '$1').replace(/\s+/g, ' ')
+    .replace(/-[\/\-.]/g, '-');   // the box adds a "-" after two digits; someone who types their own "/" or "-" gets both
   let d, m, y, m2;
   if ((m2 = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +m2[1]; m = +m2[2]; d = +m2[3]; }
   else if ((m2 = /^(\d{2})(\d{2})(\d{2}|\d{4})?$/.exec(t))) { d = +m2[1]; m = +m2[2]; y = m2[3]; }
@@ -15898,9 +15899,10 @@ function xCatView(){
   let rows = sos.filter(so => (cf === 'all' || X_.soCat[so] === cf) && (!own || soOwn(so).has(own))).map(so => ({ so, h:DPI_BY_SO[so] || { so, customer:(X_.bySo[so][0].o.customer || ''), date:'' }, rs:X_.bySo[so] }));
   if (q) rows = rows.filter(x => (x.so + ' ' + x.h.customer).toLowerCase().includes(q) || x.rs.some(r => (r.o.po + ' ' + r.o.sku + ' ' + r.o.article + ' ' + (r.jc ? r.jc.jobCardNumber : '')).toLowerCase().includes(q)));
   // 21 Dec (JK): raw material cash the factory asked for on C3 / C4 lines (filter shows the SOs still waiting for it, opened)
-  const cashOn = !!state.xCatCash, cashSo = new Set(rmcOpen().map(x => x.r.o.so));
+  const cashOn = !!state.xCatCash, cashSo = new Set([].concat(...rmcOpen().map(x => x.sos)));
   if (cashOn) rows = rows.filter(x => cashSo.has(x.so));
-  rows.sort((a, b) => XCAT_ORDER.indexOf(X_.soCat[a.so]) - XCAT_ORDER.indexOf(X_.soCat[b.so]) || (b.h.date || '').localeCompare(a.h.date || ''));
+  const cashAt = cashOn ? [...cashSo] : [];   // already in needed-by order
+  rows.sort((a, b) => cashAt.indexOf(a.so) - cashAt.indexOf(b.so) || XCAT_ORDER.indexOf(X_.soCat[a.so]) - XCAT_ORDER.indexOf(X_.soCat[b.so]) || (b.h.date || '').localeCompare(a.h.date || ''));
   const open = state.xCatOpen || (state.xCatOpen = new Set());
   const lim = state.xCatLimit || 100, shown = rows.slice(0, lim);
   const fabTxt = r => r.fab.note ? xe(r.fab.note) : r.fab.items.map(i => `${xe(i.name)} <span class="cell-sub">${i.status === 'received' ? '✓ received' : i.status === 'in_transit' ? 'in transit' : i.status === 'awaiting_dispatch' ? 'tagged, not dispatched' : 'no tag'}</span>`).join('<br>');
@@ -15927,11 +15929,11 @@ function xCatView(){
           <td>${XCAT_ORDER.filter(c => per[c]).map(c => `${c} × ${per[c]}`).join(' · ')}</td><td>${[...soOwn(so)].map(k => `<span class="pill neutral"><span class="dot"></span>${XCAT_WHO[k]}</span>`).join(' ') || '<span class="cell-sub">—</span>'}</td></tr>
           ${isOpen ? `<tr><td colspan="6" style="padding:0;"><table class="grid-table" style="background:var(--surface-sunken);">
             <thead><tr><th style="padding-left:34px;">PO / SKU</th><th>Job card</th><th>RM (except fabric)</th><th>Fabric</th><th>Category</th><th>Next</th><th title="Cash the factory needs to buy raw material for a C3 / C4 line. Not linked to the PO payable.">RM cash for factory</th></tr></thead>
-            <tbody>${rs.slice().sort((a, b) => a.o.po.localeCompare(b.o.po) || XCAT_ORDER.indexOf(a.c) - XCAT_ORDER.indexOf(b.c)).map(r => `<tr>
+            <tbody>${rs.slice().sort((a, b) => a.o.po.localeCompare(b.o.po) || XCAT_ORDER.indexOf(a.c) - XCAT_ORDER.indexOf(b.c)).map((r, i, a) => `${i && a[i - 1].o.po === r.o.po ? '' : rmcPoRow(r.o.po)}<tr>
               <td style="padding-left:34px;"><div class="cell-primary"><button class="btn-text" data-open="${xe(r.o.id)}">${xe(r.o.article || r.o.sku)}</button></div><div class="cell-sub mono">${xe(r.o.po)} · ${xe(r.o.sku)} · PO ${X_.poCat[r.o.po] || '—'}</div></td>
               <td>${r.jc ? `<button class="btn-text" data-xcat-jc="${xe(r.jc.id)}">${xe(r.jc.jobCardNumber)}</button>` : '<span class="cell-sub">none</span>'}</td>
               <td>${r.jc ? (r.rm ? `✓ <span class="cell-sub">${xe(r.jc.rmBlocked.by || '')} · ${xRmAsOf(r.jc)}</span>` : `Not confirmed${r.jc.rmRead && r.jc.rmRead.status === 'not_available' ? ` <span class="cell-sub">· card says “${xe(r.jc.rmRead.line)}” ${xRmAsOf(r.jc)}</span>` : ''}`) : '—'}</td>
-              <td>${fabTxt(r)}</td><td>${xCatPill(r.c, xCatReason(r))}</td><td>${xOwnPills(r)}</td><td style="min-width:230px;">${rmcCell(r)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
+              <td>${fabTxt(r)}</td><td>${xCatPill(r.c, xCatReason(r))}</td><td>${xOwnPills(r)}</td><td style="min-width:230px;">${rmcCell(r.o.id)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
       }).join('') || `<tr><td colspan="6"><div class="empty-note">${cashOn ? 'No raw material cash waiting to be paid.' : 'No sales orders match.'}</div></td></tr>`}</tbody>
     </table></div>
     ${rows.length > lim ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${rows.length}.</span><button class="btn btn-ghost btn-sm" id="xCatMore">Show 100 more</button></div>` : ''}`;
@@ -15942,6 +15944,11 @@ function xCatView(){
 // has gone to the factory. One open request per SKU line; after it is paid the factory can ask again (the paid one stays in
 // the line's log). Store ob_rm_cash: one record per order line id
 //   { so, po, sku, article, amount, note, by, at, paid:{ by, at } | null, log:[{ what, amount, note, by, at }] }
+// 30 Dec (JK): the factory can also ask once for a full PO. Same store, key 'po:<PO number>' and full:true (sku empty).
+// Either / or per PO: once the full PO was asked, its SKU lines can't be; once a SKU line was asked, only the PO's other
+// SKU lines can be. Withdrawing the unpaid request frees the choice again; anything paid keeps it.
+// 30 Dec (JK): every request also says by when the cash is needed (due, a day), so that the committed dates hold; supply
+// has to pay by then. Requests made before this have no due until the factory presses Change.
 const RMC_KEY = 'ob_rm_cash';
 const RMC_MAX = 10000000;   // ₹1 crore: anything above is a typing slip
 function rmcAll(){ const v = ls.get(RMC_KEY, {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
@@ -15950,64 +15957,116 @@ function rmcPut(id, rec){ const all = rmcAll(); all[id] = rec; ls.set(RMC_KEY, a
 const rmcCanAsk = () => ['production', 'admin'].includes(state.role);
 const rmcCanPay = () => ['supply', 'admin'].includes(state.role);
 const rmcEligible = r => !!r && !r.packed && (r.c === 'C3' || r.c === 'C4');
+const RMC_PO = 'po:';
+const rmcIsPo = id => String(id).startsWith(RMC_PO);
+const rmcPoOf = id => { if (rmcIsPo(id)) return id.slice(RMC_PO.length); const r = xCatIndex().byLine.get(id); return r ? r.o.po : (rmcGet(id) || {}).po || ''; };
+const rmcPaidN = c => c && Array.isArray(c.log) ? Math.max(0, c.log.filter(e => e.what === 'paid').length - c.log.filter(e => e.what === 'paid undone').length) : 0;
+const rmcUsed = c => !!c && (c.amount > 0 || rmcPaidN(c) > 0);   // asked and not withdrawn, or paid before
+// the other kind of request on the same PO: for the full PO its SKU line requests, for a SKU line the full-PO request
+function rmcOther(id){
+  const all = rmcAll(), po = rmcPoOf(id); if (!po) return [];
+  return (rmcIsPo(id) ? Object.keys(all).filter(k => !rmcIsPo(k) && all[k] && all[k].po === po) : [RMC_PO + po]).map(k => all[k]).filter(rmcUsed);
+}
+const rmcMine = id => rmcCanAsk() && (rmcIsPo(id) ? (xCatIndex().byPo[rmcPoOf(id)] || []).some(rmcEligible) : rmcEligible(xCatIndex().byLine.get(id)));
+const rmcCanAskOn = id => rmcMine(id) && !rmcOther(id).length;
+// the factory date the cash is needed for: the earliest one on the PO's open lines, or the line's own
+const rmcFDate = id => (rmcIsPo(id) ? xCatIndex().byPo[rmcPoOf(id)] || [] : [xCatIndex().byLine.get(id)].filter(Boolean)).map(r => effF(r.o)).filter(Boolean).sort()[0] || '';
+const rmcDays = n => n + ' day' + (n === 1 ? '' : 's');
+const rmcLate = c => !!c && !c.paid && !!c.due && c.due < todayStr();
+const rmcSoon = c => !!c && !c.paid && !!c.due && !rmcLate(c) && dDiff(c.due, todayStr()) <= 2;
+function rmcDueHtml(c){
+  if (!c.due) return c.paid ? '' : '<div class="cell-sub">No “needed by” date given</div>';
+  if (c.paid){ const n = dDiff(String(c.paid.at).slice(0, 10), c.due); return `<div class="cell-sub">Needed by ${fmtDate(c.due)}${n > 0 ? ' · paid ' + rmcDays(n) + ' late' : ''}</div>`; }
+  const n = dDiff(c.due, todayStr());
+  return `<div style="margin-top:2px;">Needed by <b>${fmtDate(c.due)}</b>${n < 0 ? ` <span class="pill critical"><span class="dot"></span>Overdue by ${rmcDays(-n)}</span>` : n <= 2 ? ` <span class="pill warn"><span class="dot"></span>${n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : 'In 2 days'}</span>` : ''}</div>`;
+}
+function rmcByNote(id, txt){
+  const iso = jcDayParse(txt), f = rmcFDate(id);
+  if (String(txt).trim() && !iso) return { bad:true, hint:'Not a date. Type day-month-year, e.g. 13-01-2027', note:'' };
+  return { bad:false, hint:iso ? jcDayHint(iso) : '', note:!f ? 'No factory date confirmed yet for this ' + (rmcIsPo(id) ? 'PO.' : 'SKU.') : f < todayStr() ? `Factory date: ${fmtDate(f)}, already passed.` : `Factory date: ${fmtDate(f)}.${iso && iso >= f ? ' The cash would come too late for it. Choose an earlier day.' : ''}`, late:!!(f && f >= todayStr() && iso && iso >= f) };
+}
 // requests still to be paid, on lines still open in the readiness index
 function rmcOpen(){
   const all = rmcAll(), X_ = xCatIndex(), out = [];
-  Object.keys(all).forEach(id => { const c = all[id], r = X_.byLine.get(id); if (c && c.amount > 0 && !c.paid && r && !r.packed) out.push({ id, c, r }); });
-  return out;
+  Object.keys(all).forEach(id => { const c = all[id]; if (!c || !(c.amount > 0) || c.paid) return;
+    const rs = rmcIsPo(id) ? X_.byPo[rmcPoOf(id)] || [] : [X_.byLine.get(id)].filter(r => r && !r.packed);
+    if (rs.length) out.push({ id, c, sos:rs.map(r => r.o.so) }); });
+  return out.sort((a, b) => (a.c.due || '9').localeCompare(b.c.due || '9'));   // needed first on top
+}
+function rmcPoRow(po){
+  const id = RMC_PO + po; if (!rmcMine(id) && !rmcUsed(rmcGet(id))) return '';
+  return `<tr data-rmc-full="${xe(po)}"><td colspan="7" style="padding:0;"><div style="padding:12px 16px 12px 34px;position:sticky;left:0;box-sizing:border-box;max-width:min(100%, calc(100vw - 36px));display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;">
+    <div style="min-width:180px;"><div class="cell-primary">RM cash for the full PO</div><div class="cell-sub mono">${xe(po)}</div></div>
+    <div style="flex:1;min-width:230px;max-width:420px;">${rmcCell(id)}</div></div></td></tr>`;
 }
 function rmcChip(){
   const open = rmcOpen(); if (!open.length && !state.xCatCash) return '';
-  const tot = open.reduce((s, x) => s + (+x.c.amount || 0), 0);
-  return `<button class="filter-chip" data-xcat-cash="1" aria-pressed="${!!state.xCatCash}" title="Lines where the factory asked for cash to buy raw material and supply hasn't marked it paid">${state.role === 'supply' ? 'Mine · ' : ''}RM cash to pay (${open.length}${tot ? ' · ' + fmtRupees(tot) : ''})</button>`;
+  const tot = open.reduce((s, x) => s + (+x.c.amount || 0), 0), late = open.filter(x => rmcLate(x.c)).length;
+  return `<button class="filter-chip" data-xcat-cash="1" aria-pressed="${!!state.xCatCash}" title="Lines and full POs where the factory asked for cash to buy raw material and supply hasn't marked it paid">${state.role === 'supply' ? 'Mine · ' : ''}RM cash to pay (${open.length}${tot ? ' · ' + fmtRupees(tot) : ''}${late ? ' · ' + late + ' overdue' : ''})</button>`;
 }
-function rmcCell(r){
-  const id = r.o.id, c = rmcGet(id), edit = state.rmcEdit === id;
-  const ask = rmcCanAsk() && rmcEligible(r);
+function rmcCell(id){
+  const c = rmcGet(id), edit = state.rmcEdit === id, full = rmcIsPo(id), mine = rmcMine(id), other = rmcOther(id);
+  const ask = mine && !other.length;
+  // two people asking at the same moment is the only way to have both kinds on one PO: say so until one is withdrawn
+  const both = other.length ? `<div class="cell-sub" style="color:var(--critical)">Cash was asked for the full PO and for SKU lines. Pay only one; the factory should withdraw the other.</div>` : '';
   if (edit && ask){
     const cur = c && c.amount > 0 && !c.paid ? c : null, err = state.rmcErr || '';
     return `<div class="x-neg-form" style="min-width:220px;">
-      <label class="cell-sub" for="rmcAmt">Cash needed for raw material (₹)</label>
+      <label class="cell-sub" for="rmcAmt">Cash needed for raw material${full ? ', full PO' : ''} (₹)</label>
       <input id="rmcAmt" class="input" type="text" inputmode="numeric" placeholder="e.g. 45000" value="${xe(state.rmcDraftAmt != null ? state.rmcDraftAmt : cur ? cur.amount : '')}">
+      ${(() => { const t = state.rmcDraftBy != null ? state.rmcDraftBy : cur ? jcDayFmt(cur.due || '') : '', n = rmcByNote(id, t); return `<label class="cell-sub" for="rmcBy">Needed by (day-month-year)</label>
+      <div><div class="jc-day ${n.bad ? 'bad' : ''}"><input id="rmcBy" type="text" inputmode="numeric" autocomplete="off" placeholder="dd-mm-yyyy" value="${xe(t)}"><button type="button" class="jc-day-cal" title="Pick from a calendar" aria-label="Pick the needed by date from a calendar">&#128197;<input type="date" id="rmcByPick" tabindex="-1" min="${todayStr()}" value="${jcDayParse(t)}"></button></div>
+      <div class="jc-day-hint ${n.bad ? 'bad' : ''}" id="rmcByHint">${xe(n.hint)}</div><div class="cell-sub" id="rmcByNote" ${n.late ? 'style="color:var(--critical);"' : ''}>${xe(n.note)}</div></div>`; })()}
       <label class="cell-sub" for="rmcNote">What it is for (optional)</label>
       <input id="rmcNote" class="input" type="text" maxlength="200" placeholder="e.g. plywood and foam" value="${xe(state.rmcDraftNote != null ? state.rmcDraftNote : cur ? cur.note || '' : '')}">
-      ${err ? `<div class="cell-sub" style="color:var(--critical)">${xe(err)}</div>` : ''}
+      ${err ? `<div class="cell-sub" id="rmcErr" style="color:var(--critical)">${xe(err)}</div>` : ''}
+      <div class="cell-sub">${full ? 'This covers every SKU on the PO: single SKUs can\'t be asked for after this.' : 'After this, the full PO can\'t be asked for: only its other SKUs, one by one.'}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-primary btn-sm" data-rmc-save="${xe(id)}">Send to supply</button><button class="btn btn-ghost btn-sm" data-rmc-cancel="1">Cancel</button></div>
-      <div class="cell-sub">Not linked to the PO payable. Supply ticks it off once the money is paid to the factory.</div></div>`;
+      <div class="cell-sub">Not linked to the PO payable. Supply has to pay by the needed by date and ticks it off once the money is paid.</div></div>`;
   }
   const who = (n, at) => `${xe(n || '')}${at ? ', ' + fmtDate(String(at).slice(0, 10)) : ''}`;
-  const paidEarlier = c && Array.isArray(c.log) ? Math.max(0, c.log.filter(e => e.what === 'paid').length - c.log.filter(e => e.what === 'paid undone').length) : 0;
+  const paidEarlier = rmcPaidN(c);
   if (c && c.amount > 0 && !c.paid){
     return `<div><b>${fmtRupees(+c.amount)}</b> <span class="pill warn"><span class="dot"></span>Not paid yet</span></div>
+      ${rmcDueHtml(c)}
       ${c.note ? `<div class="cell-sub">“${xe(c.note)}”</div>` : ''}
       <div class="cell-sub">Asked by ${who(c.by, c.at)}</div>
+      ${both}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
         ${rmcCanPay() ? `<button class="btn btn-primary btn-sm" data-rmc-paid="${xe(id)}">Mark paid to factory</button>` : ''}
-        ${ask ? `<button class="btn-text" data-rmc-edit="${xe(id)}">Change</button><button class="btn-text" data-rmc-withdraw="${xe(id)}">${state.rmcArm === 'w' + id ? 'Click again to withdraw' : 'Withdraw'}</button>` : ''}
+        ${ask ? `<button class="btn-text" data-rmc-edit="${xe(id)}">Change</button>` : ''}${mine ? `<button class="btn-text" data-rmc-withdraw="${xe(id)}">${state.rmcArm === 'w' + id ? 'Click again to withdraw' : 'Withdraw'}</button>` : ''}
       </div>`;
   }
   if (c && c.amount > 0 && c.paid){
     return `<div>✓ <b>${fmtRupees(+c.amount)}</b> paid to factory</div><div class="cell-sub">Marked by ${who(c.paid.by, c.paid.at)} · asked by ${who(c.by, c.at)}</div>
+      ${rmcDueHtml(c)}
       ${c.note ? `<div class="cell-sub">“${xe(c.note)}”</div>` : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
         ${rmcCanPay() ? `<button class="btn-text" data-rmc-unpaid="${xe(id)}">${state.rmcArm === 'u' + id ? 'Click again: not paid after all' : 'Undo paid'}</button>` : ''}
         ${ask ? `<button class="btn-text" data-rmc-edit="${xe(id)}">Ask for more</button>` : ''}
       </div>`;
   }
-  return `${paidEarlier ? `<div class="cell-sub">${paidEarlier} earlier request${paidEarlier === 1 ? '' : 's'} paid</div>` : ''}${ask ? `<button class="btn btn-ghost btn-sm" data-rmc-edit="${xe(id)}">Ask for cash</button>` : '<span class="cell-sub">—</span>'}`;
+  if (other.length && !paidEarlier){
+    if (!full) return '<span class="cell-sub">Covered by the full PO request</span>';
+    return `<button class="btn btn-ghost btn-sm" disabled style="opacity:.45;cursor:not-allowed;">Ask for cash for full PO</button><div class="cell-sub" style="margin-top:4px;">Off: cash was asked SKU wise on this PO (${other.length} SKU${other.length === 1 ? '' : 's'}). Ask for the other SKUs on their own lines.${other.some(rmcPaidN) ? '' : ' To ask for the full PO instead, withdraw the SKU request' + (other.length === 1 ? '' : 's') + ' first.'}</div>`;
+  }
+  return `${paidEarlier ? `<div class="cell-sub">${paidEarlier} earlier request${paidEarlier === 1 ? '' : 's'} paid</div>` : ''}${ask ? `<button class="btn btn-ghost btn-sm" data-rmc-edit="${xe(id)}">${full ? 'Ask for cash for full PO' : 'Ask for cash'}</button>` : '<span class="cell-sub">—</span>'}`;
 }
-function rmcLog(c, what){ c.log = (Array.isArray(c.log) ? c.log : []).concat([{ what, amount:+c.amount || 0, note:c.note || '', by:actingUserName(), at:nowIso() }]); }
+function rmcLog(c, what){ c.log = (Array.isArray(c.log) ? c.log : []).concat([{ what, amount:+c.amount || 0, note:c.note || '', due:c.due || '', by:actingUserName(), at:nowIso() }]); }
 function rmcSave(id){
-  const r = xCatIndex().byLine.get(id); if (!r || !rmcCanAsk() || !rmcEligible(r)) return;
+  if (!rmcCanAskOn(id)){ state.rmcEdit = null; return renderAll(); }
   const amt = String(state.rmcDraftAmt != null ? state.rmcDraftAmt : '').replace(/[₹,\s]/g, ''), note = String(state.rmcDraftNote || '').replace(/\s+/g, ' ').trim().slice(0, 200);
   if (!/^\d+$/.test(amt) || +amt < 1){ state.rmcErr = 'Type the amount in rupees, numbers only.'; return renderAll(); }
   if (+amt > RMC_MAX){ state.rmcErr = 'That is more than ₹1 crore. Check the amount.'; return renderAll(); }
-  const prev = rmcGet(id), o = r.o;
-  const c = Object.assign({}, prev || {}, { so:o.so, po:o.po, sku:o.sku, article:o.article || '', amount:+amt, note, by:actingUserName(), at:nowIso(), paid:null });
+  const prev = rmcGet(id), due = jcDayParse(state.rmcDraftBy);
+  if (!due){ state.rmcErr = String(state.rmcDraftBy || '').trim() ? 'The needed by date is not a date. Type day-month-year.' : 'Add the date the cash is needed by.'; return renderAll(); }
+  if (due < todayStr() && !(prev && prev.amount > 0 && !prev.paid && prev.due === due)){ state.rmcErr = 'The needed by date has passed. Choose today or later.'; return renderAll(); }
+  const po = rmcPoOf(id), o = rmcIsPo(id) ? { so:xCatIndex().byPo[po][0].o.so, po, sku:'', article:'Full PO' } : xCatIndex().byLine.get(id).o;
+  const c = Object.assign({}, prev || {}, { so:o.so, po:o.po, sku:o.sku, article:o.article || '' }, rmcIsPo(id) ? { full:true } : {}, { amount:+amt, note, due, by:actingUserName(), at:nowIso(), paid:null });
   c.log = prev && Array.isArray(prev.log) ? prev.log.slice() : [];
   rmcLog(c, prev && prev.amount > 0 && !prev.paid ? 'changed' : 'asked');
   rmcPut(id, c);
-  state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll();
+  state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; state.rmcDraftBy = null; renderAll();
 }
 function rmcSet(id, what){
   const c = rmcGet(id); if (!c) return;
@@ -16021,14 +16080,29 @@ function rmcSet(id, what){
 setTimeout(() => { try { XLIVE[RMC_KEY] = () => {}; } catch(e){ console.error('rm cash live', e); } }, 0);
 extraWiring.push(() => {
   const ch = document.querySelector('[data-xcat-cash]'); if (ch) ch.addEventListener('click', () => { state.xCatCash = !state.xCatCash; state.xCatLimit = 100; renderAll(); });
-  document.querySelectorAll('[data-rmc-edit]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = b.dataset.rmcEdit; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll();
+  document.querySelectorAll('[data-rmc-edit]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = b.dataset.rmcEdit; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; state.rmcDraftBy = null; renderAll();
     const a = document.getElementById('rmcAmt'); if (a) a.focus(); }));
   const a = document.getElementById('rmcAmt'); if (a) a.addEventListener('input', () => { state.rmcDraftAmt = a.value; });
   const n = document.getElementById('rmcNote'); if (n) n.addEventListener('input', () => { state.rmcDraftNote = n.value; });
   if (a && state.rmcDraftAmt == null) state.rmcDraftAmt = a.value;
   if (n && state.rmcDraftNote == null) state.rmcDraftNote = n.value;
+  const by = document.getElementById('rmcBy'), pick = document.getElementById('rmcByPick');
+  const okNow = () => { state.rmcErr = ''; const e = document.getElementById('rmcErr'); if (e) e.remove(); };   // the message goes once something is corrected
+  [a, by, pick].forEach(x => { if (x) x.addEventListener('input', okNow); });
+  if (by && pick){
+    if (state.rmcDraftBy == null) state.rmcDraftBy = by.value;
+    // updated in place, no redraw, so a phone's keyboard stays open; "not a date" only shows once the box is left
+    const show = final => { const t = by.value, x = rmcByNote(state.rmcEdit, t), bad = final && x.bad, h = document.getElementById('rmcByHint'), w = document.getElementById('rmcByNote');
+      state.rmcDraftBy = t; if (final && jcDayParse(t)) state.rmcDraftBy = by.value = jcDayFmt(jcDayParse(t));
+      by.parentElement.classList.toggle('bad', bad); h.classList.toggle('bad', bad); h.textContent = x.bad && !final ? '' : x.hint; if (!x.bad){ w.textContent = x.note; w.style.color = x.late ? 'var(--critical)' : ''; }
+      pick.value = jcDayParse(t); };
+    by.addEventListener('input', ev => { if (ev.inputType === 'insertText' && /^\d{2}$|^\d{2}-\d{2}$/.test(by.value)) by.value += '-'; show(false); });
+    by.addEventListener('change', () => show(true));
+    pick.addEventListener('click', () => { try { if (pick.showPicker) pick.showPicker(); } catch(e){} });
+    pick.addEventListener('change', () => { by.value = jcDayFmt(pick.value); show(true); });
+  }
   document.querySelectorAll('[data-rmc-save]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); rmcSave(b.dataset.rmcSave); }));
-  document.querySelectorAll('[data-rmc-cancel]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; renderAll(); }));
+  document.querySelectorAll('[data-rmc-cancel]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); state.rmcEdit = null; state.rmcErr = ''; state.rmcDraftAmt = null; state.rmcDraftNote = null; state.rmcDraftBy = null; renderAll(); }));
   document.querySelectorAll('[data-rmc-paid]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); rmcSet(b.dataset.rmcPaid, 'paid'); }));
   [['data-rmc-unpaid', 'u', 'unpaid'], ['data-rmc-withdraw', 'w', 'withdraw']].forEach(([attr, p, what]) => document.querySelectorAll('[' + attr + ']').forEach(b => b.addEventListener('click', ev => {
     ev.stopPropagation(); const id = b.getAttribute(attr);
@@ -16043,11 +16117,12 @@ extraWiring.push(() => {
       if (!xCatOn()) return out;
       const nav = so => ({ module:'confirmations', set:() => { state.openOrderId = null; state.xPoFilter = 'xcat'; state.xCatCash = !!rmcOpen().length; state.xCatF = 'all'; state.xCatOwn = ''; state.xCatQ = so; (state.xCatOpen = state.xCatOpen || new Set()).add(so); } });
       const cust = so => (DPI_BY_SO[so] || {}).customer || '';
-      if (state.role === 'supply' || state.role === 'admin') rmcOpen().forEach(({ id, c }) => out.push({ id:'rmc-' + id + '-' + c.at, kind:'action', area:'Readiness C0–C4',
-        title:`Pay the factory ${fmtRupees(+c.amount)} for raw material: ${c.article || c.sku}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po}${c.note ? ' · “' + c.note + '”' : ''} · asked by ${c.by}`, when:c.at, nav:nav(c.so) }));
+      const what = c => c.full ? 'full PO' : c.article || c.sku;
+      if (state.role === 'supply' || state.role === 'admin') rmcOpen().forEach(({ id, c }) => out.push({ id:'rmc-' + id + '-' + c.at + (rmcLate(c) ? '-late' : rmcSoon(c) ? '-soon' : ''), kind:'action', area:'Readiness C0–C4',
+        title:`${rmcLate(c) ? 'Overdue: pay' : 'Pay'} the factory ${fmtRupees(+c.amount)}${c.due ? ' by ' + fmtDate(c.due) : ''} for raw material: ${what(c)}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po}${c.note ? ' · “' + c.note + '”' : ''} · asked by ${c.by}`, when:c.at, nav:nav(c.so) }));
       if (state.role === 'production'){ const all = rmcAll();
         Object.keys(all).forEach(id => { const c = all[id]; if (!c || !c.paid || !c.amount || xFbDaysAgo(c.paid.at) > 7) return;
-          out.push({ id:'rmcp-' + id + '-' + c.paid.at, kind:'notice', area:'Readiness C0–C4', title:`Supply paid ${fmtRupees(+c.amount)} for raw material: ${c.article || c.sku}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po} · marked by ${c.paid.by}`, when:c.paid.at, nav:nav(c.so) }); }); }
+          out.push({ id:'rmcp-' + id + '-' + c.paid.at, kind:'notice', area:'Readiness C0–C4', title:`Supply paid ${fmtRupees(+c.amount)} for raw material: ${what(c)}`, detail:`SO ${c.so}${cust(c.so) ? ' · ' + cust(c.so) : ''} · PO ${c.po} · marked by ${c.paid.by}`, when:c.paid.at, nav:nav(c.so) }); }); }
     } catch(e){ console.error('rm cash to-dos', e); }
     return out;
   };
@@ -16059,12 +16134,14 @@ function xRmBackfillNote(){
 }
 function xCatCsv(){
   const X_ = xCatIndex(), q = v => `"${xlFix(v).replace(/"/g, '""')}"`;
-  const head = ['SO Number', 'Customer', 'SO Category', 'PO Number', 'PO Category', 'Article Code', 'Article Name', 'Line Category', 'Packed', 'Job Card #', 'RM (except fabric) available & blocked', 'RM confirmed by', 'RM confirmed on', 'RM how', 'RM line on card', 'Fabrics', 'Next', 'Reason', 'RM cash asked (Rs)', 'RM cash note', 'RM cash asked by', 'RM cash asked on', 'RM cash paid by', 'RM cash paid on'];
-  const lines = [head.map(q).join(',')];
+  const head = ['SO Number', 'Customer', 'SO Category', 'PO Number', 'PO Category', 'Article Code', 'Article Name', 'Line Category', 'Packed', 'Job Card #', 'RM (except fabric) available & blocked', 'RM confirmed by', 'RM confirmed on', 'RM how', 'RM line on card', 'Fabrics', 'Next', 'Reason', 'RM cash asked (Rs)', 'RM cash note', 'RM cash asked by', 'RM cash asked on', 'RM cash paid by', 'RM cash paid on']
+    .concat('RM cash needed by', ['asked (Rs)', 'note', 'asked by', 'asked on', 'paid by', 'paid on', 'needed by'].map(x => 'Full PO RM cash ' + x));
+  const lines = [head.map(q).join(',')], poDone = new Set();
+  const cash = c => c && c.amount ? [String(c.amount), c.note || '', c.by || '', String(c.at || '').slice(0, 10), c.paid ? c.paid.by : '', c.paid ? String(c.paid.at).slice(0, 10) : '', c.due || ''] : ['', '', '', '', '', '', ''];
   X_.byLine.forEach(r => { const o = r.o, b = r.jc && r.jc.rmBlocked;
     lines.push([o.so, o.customer, X_.soCat[o.so] || '', o.po, X_.poCat[o.po] || '', o.sku, o.article, r.packed ? '' : r.c, r.packed ? 'Yes' : '', r.jc ? r.jc.jobCardNumber : '', r.rm ? 'Yes' : 'No', r.rm ? b.by : '', r.rm && b.at ? b.at.slice(0, 10) : '', r.rm ? b.how : '', r.jc && r.jc.rmRead ? r.jc.rmRead.line : '',
       r.fab.note || r.fab.items.map(i => i.name + ' (' + i.status.replace('_', ' ') + ')').join('; '), (xCatOwners(r).why || []).join('; '), xCatReason(r)]
-      .concat((c => c && c.amount ? [String(c.amount), c.note || '', c.by || '', String(c.at || '').slice(0, 10), c.paid ? c.paid.by : '', c.paid ? String(c.paid.at).slice(0, 10) : ''] : ['', '', '', '', '', ''])(rmcGet(o.id))).map(q).join(',')); });
+      .concat(cash(rmcGet(o.id)), cash(poDone.has(o.po) ? null : rmcGet(RMC_PO + o.po))).map(q).join(',')); poDone.add(o.po); });
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type:'text/csv' }));
   a.download = 'Material readiness C0-C4 ' + todayStr() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
