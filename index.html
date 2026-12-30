@@ -850,6 +850,14 @@ function rebuildStore(s, live){
           if (!o || ta > tb || (ta === tb && (it.r.ver || 0) > (o.r.ver || 0))) best[id] = it; });   // the copy written last wins
         var before = items.length; items = items.filter(function(it){ var id = it.r.v && typeof it.r.v === 'object' ? it.r.v.id : null; return id == null || best[id] === it; });
         if (items.length < before) console.warn('[Order Bridge] ' + s + ': left out ' + (before - items.length) + ' older duplicate(s)'); }
+      // 30 Dec 2026: two people opening the page after the same PO Summary upload each log the same "PO request linked" event,
+      // so it sits in two pieces under one id. Every open page then saved the second one again as <id>_2, _3 … (17,441 copies
+      // in December). Keep one per id, the same one on every page, and treat it as already saved.
+      if (cfg.t === 'act'){ var one1 = {};
+        items.forEach(function(it){ var id = it.r.v && it.r.v.id; if (id == null) return; var o = one1[id], a = String(it.r.v.at || ''), z = o ? String(o.r.v.at || '') : '';
+          if (!o || a < z || (a === z && it.bk + '|' + it.k < o.bk + '|' + o.k)) one1[id] = it; });
+        items = items.filter(function(it){ var id = it.r.v && it.r.v.id; return id == null || one1[id] === it; });
+        items.forEach(function(it){ var id = it.r.v && it.r.v.id; if (id != null) it.k = String(id); b[it.k] = { ver:it.r.ver, bk:it.bk, j:null }; }); }
       val = items.map(function(it){ var v = it.r.v; if (cfg.t === 'list' && v && typeof v === 'object' && !Array.isArray(v)) v._k = it.k; b[it.k].j = JSON.stringify(v); return v; });
     }
     if (live){
@@ -890,6 +898,7 @@ function diffStore(s, str){
   else if (Array.isArray(val)){
     var seen = {}, L = val.length;
     val.forEach(function(item, idx){
+      if (cfg.t === 'act' && item && item.id != null && Object.prototype.hasOwnProperty.call(recs, String(item.id))) return;   // the same event again: never a second record
       var k = recKey(cfg, s, item, idx, seen);
       recs[k] = { v:item, c: cfg.t === 'act' ? ((Date.parse(item && item.at) || now) * 1000 + idx) : now * 1000 + (cfg.dir === 'desc' ? (L - idx) : idx) };
     });
