@@ -16753,9 +16753,9 @@ window.__xroute = { sim:xrSim, units:xrUnits };   // for checks from the console
 
 // ---------------------------------------------------------------- Job Card Station: import job cards read by Claude (2 Nov; in Admin Uploads until 29 Dec)
 // Claude reads job card photos into a JSON file (same record shape as a card saved in Job Card Station).
-// Admin picks the file; new card numbers are added, a card number already here is updated:
+// Admin or factory (since 30 Dec) picks the file; new card numbers are added, a card number already here is updated:
 // card fields and stage dates from the file, but a signature or a date already saved is never removed,
-// and the RM tick, scan history and remarks are kept (remarks merged).
+// and the RM tick, scan history and remarks are kept (remarks merged). A field an admin corrected keeps its saved value.
 function xJiMerge(ex, r){
   const keep = Object.assign({}, ex);
   ['clientName','workOrderNumber','productCode','qty','cardDateRaw','cardDateISO'].forEach(k => { if (r[k] && r[k] !== '—') keep[k] = r[k]; });
@@ -16763,16 +16763,18 @@ function xJiMerge(ex, r){
   keep.stages = (ex.stages || []).map((s, i) => { const n = (r.stages || [])[i] || {};
     return Object.assign({}, s, { startDateISO:n.startDateISO || s.startDateISO, startDateRaw:n.startDateRaw || s.startDateRaw, endDateISO:n.endDateISO || s.endDateISO, endDateRaw:n.endDateRaw || s.endDateRaw,
       supervisorSigned:!!(s.supervisorSigned || n.supervisorSigned), managerSigned:!!(s.managerSigned || n.managerSigned) }); });
+  Object.keys(ex.adminFixed || {}).forEach(k => setF(keep, k, getF(ex, k)));
   keep.factoryRemarks = xJcMergeRemarks(ex.factoryRemarks, r.factoryRemarks);
   keep.scanHistory = (ex.scanHistory || []).concat(r.scanHistory || []); keep.scanCount = (ex.scanCount || 0) + 1;
   keep.updatedAt = nowIso(); keep.importedFrom = r.importedFrom; keep.importMatch = r.importMatch; keep.importNote = r.importNote;
   return keep;
 }
+const xJiCan = () => ['production', 'admin'].includes(state.role);
 function xJiCard(){
   const J = state.xJi = state.xJi || {};
   return `<div class="card action-card" id="xJiCard">
     <div class="ac-title">Import job cards read by Claude</div>
-    <div class="ac-sub">Pick the job-cards JSON file Claude saved (from photos of the cards). New card numbers are added; a card already here is updated without removing any date or signature already saved.</div>
+    <div class="ac-sub">Pick the job-cards JSON file Claude saved (from photos of the cards). New card numbers are added; a card already here is updated without removing any date or signature already saved. Use the newest file: where the file has a different date, it replaces the saved one.</div>
     <div style="margin-top:10px;"><input type="file" id="xJiFile" accept=".json,application/json"></div>
     ${J.err ? `<div class="scan-error" style="margin-top:8px;">${xe(J.err)}</div>` : ''}
     ${J.recs ? `<div class="cell-sub" style="margin-top:8px;">${xe(J.name)}: ${J.recs.length} card(s) — ${J.nNew} new, ${J.nUpd} already here (will be updated), ${J.recs.filter(r => r.linkedPo).length} linked to a PO line.</div>
@@ -16780,9 +16782,10 @@ function xJiCard(){
     ${J.done ? `<div class="readonly-banner" style="margin-top:8px;">${xe(J.done)}</div>` : ''}
   </div>`;
 }
-// 29 Dec (JK): moved here from Admin Uploads: Job Card Station › Capture & review. Still admin only, and hidden while a card is being filled in.
+// 29 Dec (JK): moved here from Admin Uploads: Job Card Station › Capture & review. Hidden while a card is being filled in.
+// 30 Dec (JK): open to the factory too (was admin only). Supply also uses this screen but doesn't get the import.
 const _rjccJi = renderJobCardCapture;
-renderJobCardCapture = function(){ return _rjccJi.apply(this, arguments) + (state.role === 'admin' && !state.jobcardDraft ? xJiCard() : ''); };
+renderJobCardCapture = function(){ return _rjccJi.apply(this, arguments) + (xJiCan() && !state.jobcardDraft ? xJiCard() : ''); };
 extraWiring.push(() => {
   const f = document.getElementById('xJiFile');
   if (f) f.addEventListener('change', async () => {
@@ -16798,7 +16801,7 @@ extraWiring.push(() => {
   });
   const g = document.getElementById('xJiGo');
   if (g) g.addEventListener('click', async () => {
-    const J = state.xJi; if (!J || !J.recs) return; J.busy = true; renderAll();
+    const J = state.xJi; if (!J || !J.recs || !xJiCan()) return; J.busy = true; renderAll();
     let a = 0, u = 0;
     J.recs.forEach(r => { const i = JOB_CARDS.findIndex(j => String(j.jobCardNumber).trim().toLowerCase() === String(r.jobCardNumber).trim().toLowerCase());
       if (i >= 0){ JOB_CARDS[i] = xJiMerge(JOB_CARDS[i], r); u++; } else { JOB_CARDS.unshift(r); a++; } });
