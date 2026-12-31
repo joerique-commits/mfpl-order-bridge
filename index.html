@@ -16514,17 +16514,24 @@ function flChase(rows){
     return { ...r, miss:m, groups:Object.values(g).sort((a, b) => FL_TEAMS.indexOf(a.team) - FL_TEAMS.indexOf(b.team)), teams:FL_TEAMS.filter(t => m.some(x => x.team === t)), old:m.filter(x => x.o && x.o.po && factoryLine(x.o) && !dlInScope(x.o)).length };
   });
 }
-function flChaseHtml(all){
-  const f = pf(), C = flChase(all), team = f.chTeam || '', rows = C.filter(r => !team || r.teams.includes(team)), lim = f.limC || 10, of = t => C.filter(r => r.teams.includes(t));
+// where a click takes you: Order Deadlines for factory dates and proposals, Last Mile Ops for a dispatch slot, else the PO Progress Tracker (client dates, PO requests)
+const flChaseTo = gs => gs.length && gs.every(g => g.team === 'Factory' || g.what === 'Answer the proposed date') ? 'deadlines' : gs.length && gs.every(g => g.what === 'Request a dispatch slot') ? 'slots' : 'confirmations';
+const flChaseReps = all => [...new Set(all.map(r => r.h.rep).filter(Boolean))].sort();
+// what this login may see: sales get only the orders waiting on sales (JK, 31 Dec), and can narrow them to one sales rep
+function flChaseRows(all, sales){ const f = pf(), C = flChase(all); if (!sales) return C; const S = C.filter(r => r.teams.includes('Sales')); return f.chRep && flChaseReps(S).includes(f.chRep) ? S.filter(r => r.h.rep === f.chRep) : S; }
+function flChaseHtml(all, sales){
+  const f = pf(), C = flChaseRows(all, sales), team = sales ? 'Sales' : f.chTeam || '', rows = C.filter(r => !team || r.teams.includes(team)), lim = f.limC || 10, of = t => C.filter(r => r.teams.includes(t));
+  const reps = sales ? flChaseReps(flChase(all).filter(r => r.teams.includes('Sales'))) : [];
   return `
-    <div class="group-label" style="margin-top:22px;">3 · Dates to chase <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— orders kept out of the forecast, largest amount first</span></div>
-    <div class="cell-sub" style="margin:-4px 0 8px;">${C.length} order(s), ${rupees(flTotal(C))}. An order comes into the forecast once every line here is cleared. An order that waits on two teams is listed under both. Old POs are included, although the app sends no reminders for POs dated before ${fmtDate(riskGoLive())}. Click an order to open it where the date is entered.</div>
-    <div class="toolbar" style="margin-bottom:8px;"><div class="filter-row">${[['', 'All teams', C]].concat(FL_TEAMS.map(t => [t, t, of(t)])).map(([k, l, rs]) => `<button class="filter-chip" data-fl-team="${k}" aria-pressed="${team === k}">${l} (${rs.length}) · ${rupees(flTotal(rs))}</button>`).join('')}</div>
+    <div class="group-label" style="margin-top:22px;">${sales ? '' : '3 · '}Dates to chase <span style="text-transform:none;font-weight:400;color:var(--ink-faint);">— ${sales ? 'orders waiting for something from sales' : 'orders kept out of the forecast'}, largest amount first</span></div>
+    <div class="cell-sub" style="margin:-4px 0 8px;">${C.length} order(s), ${rupees(flTotal(C))}. ${sales ? 'The balance on these orders can\'t be planned until every item has a PO and an agreed date.' : 'An order comes into the forecast once every line here is cleared. An order that waits on two teams is listed under both.'} Old POs are included, although the app sends no reminders for POs dated before ${fmtDate(riskGoLive())}. Click an order to open it where ${sales ? 'the work is done' : 'the date is entered'}.</div>
+    <div class="toolbar" style="margin-bottom:8px;">${sales ? `<div>${reps.length > 1 ? `<select id="x_fl_rep" aria-label="Sales rep" style="width:auto;min-width:200px;"><option value="">All sales reps</option>${reps.map(n => `<option value="${xe(n)}" ${f.chRep === n ? 'selected' : ''}>${xe(n)}</option>`).join('')}</select>` : ''}</div>` : `<div class="filter-row">${[['', 'All teams', C]].concat(FL_TEAMS.map(t => [t, t, of(t)])).map(([k, l, rs]) => `<button class="filter-chip" data-fl-team="${k}" aria-pressed="${team === k}">${l} (${rs.length}) · ${rupees(flTotal(rs))}</button>`).join('')}</div>`}
       <button class="btn btn-ghost btn-sm" id="x_fl_csv2" title="One row per missing item">Download CSV</button></div>
-    <div class="card table-wrap"><table class="grid-table"><thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>Who has to act</th><th class="num">Order value (before GST)</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
-      <tbody>${rows.slice(0, lim).map(r => `<tr class="clickable" data-fl-chase="${xe(r.h.so)}|${r.teams.join() === 'Factory' ? 1 : 0}"><td><div class="cell-primary">${r.h.so}</div><div class="cell-sub">${xe(r.h.customer)}</div></td><td>${fmtDate(r.h.date)}</td><td>${xe(r.h.city || '')}</td>
-        <td>${r.groups.filter(g => !team || g.team === team).map(g => `<div style="margin-bottom:3px;"><b>${g.team}:</b> ${g.what}${g.n ? ` <span class="cell-sub">(${g.n} item${g.n === 1 ? '' : 's'})</span>` : ''}</div>`).join('')}${r.trust === 'part' ? `<div class="cell-sub">${xe(r.x.basis)}</div>` : ''}${r.old ? `<div class="cell-sub">${r.old} item${r.old === 1 ? '' : 's'} on old POs, so no reminders</div>` : ''}</td>
-        <td class="num">${rupees(r.h.value)}</td><td class="num"><strong>${rupees(r.amt)}</strong></td></tr>`).join('') || '<tr><td colspan="6"><div class="empty-note">Nothing to chase with these filters.</div></td></tr>'}</tbody></table></div>${flMore(rows.length, lim, 'limC')}`;
+    <div class="card table-wrap"><table class="grid-table"><thead><tr><th>Sales order / Customer</th><th>SO date</th><th>Site</th><th>${sales ? 'What sales has to do' : 'Who has to act'}</th><th class="num">Order value (before GST)</th><th class="num">Flush out amount (incl. GST)</th></tr></thead>
+      <tbody>${rows.slice(0, lim).map(r => { const gs = r.groups.filter(g => !team || g.team === team), others = r.teams.filter(t => t !== 'Sales'), old = sales ? r.miss.filter(x => x.team === 'Sales' && x.o && x.o.po && factoryLine(x.o) && !dlInScope(x.o)).length : r.old;
+        return `<tr class="clickable" data-fl-chase="${xe(r.h.so)}|${flChaseTo(gs)}"><td><div class="cell-primary">${r.h.so}</div><div class="cell-sub">${xe(r.h.customer)}${sales && r.h.rep ? ' · ' + xe(r.h.rep) : ''}</div></td><td>${fmtDate(r.h.date)}</td><td>${xe(r.h.city || '')}</td>
+        <td>${gs.map(g => `<div style="margin-bottom:3px;">${sales ? '' : `<b>${g.team}:</b> `}${g.what}${g.n ? ` <span class="cell-sub">(${g.n} item${g.n === 1 ? '' : 's'})</span>` : ''}</div>`).join('')}${r.trust === 'part' ? `<div class="cell-sub">${xe(r.x.basis)}</div>` : ''}${old ? `<div class="cell-sub">${old} item${old === 1 ? '' : 's'} on old POs, so no reminders</div>` : ''}${sales && others.length ? `<div class="cell-sub">Also waiting on ${others.join(' and ').toLowerCase()}</div>` : ''}</td>
+        <td class="num">${rupees(r.h.value)}</td><td class="num"><strong>${rupees(r.amt)}</strong></td></tr>`; }).join('') || `<tr><td colspan="6"><div class="empty-note">${sales ? 'Nothing is waiting on sales with these filters.' : 'Nothing to chase with these filters.'}</div></td></tr>`}</tbody></table></div>${flMore(rows.length, lim, 'limC')}`;
 }
 function flData(sos){
   const C = flClass(), rows = sos.map(x => C[x.h.so]).filter(Boolean).sort((a, b) => b.amt - a.amt);
@@ -16532,8 +16539,9 @@ function flData(sos){
   return { rows, ready };
 }
 const flTotal = a => a.reduce((s, r) => s + r.amt, 0);
-function flAnalytics(sos, only){   // only: just table 3, for sales
-  const f = pf(), D = flData(sos), T = flTotal(D.rows), lim = f.limA || 10, limR = f.limR || 10, pc = v => T ? Math.round(100 * v / T) + '%' : '—';
+function flAnalytics(sos, only){   // only: for sales, one table: Ready but not out, or Dates to chase (state.flCh)
+  const f = pf(), D = flData(sos); if (only && state.flCh) return flChaseHtml(D.rows, true);
+  const T = flTotal(D.rows), lim = f.limA || 10, limR = f.limR || 10, pc = v => T ? Math.round(100 * v / T) + '%' : '—';
   const soCell = h => `<td><div class="cell-primary">${h.so}</div><div class="cell-sub">${xe(h.customer)}</div></td>`;
   const table = (key, defs, head, col) => { const G = defs.map(d => ({ d, rs:D.rows.filter(r => r[col] === d[0]) })), max = Math.max(1, ...G.map(g => flTotal(g.rs)));
     return `<div class="card table-wrap"><table class="grid-table"><thead><tr><th></th><th>${head[0]}</th><th>${head[1]}</th><th class="num">Orders</th><th class="num">Flush out amount (incl. GST)</th><th class="num">Share</th><th style="width:26%;"></th></tr></thead><tbody>${G.map(({ d, rs }) => {
@@ -16560,7 +16568,7 @@ function flAnalytics(sos, only){   // only: just table 3, for sales
 }
 const flLabel = b => (FL_BLOCK.find(d => d[0] === b) || [])[1] || '';
 const flMore = (n, lim, id) => n > lim ? `<div style="margin:8px 0 0;display:flex;gap:10px;align-items:center;"><span class="cell-sub">Showing ${lim} of ${n}.</span><button class="btn btn-ghost btn-sm" data-xpf-more="${id}">Show 10 more</button></div>` : '';
-const flSales = () => !!(window.__OB && window.__OB.user && window.__OB.user.role === 'sales');   // sales request the dispatch slots, so they get table 3 only (JK, 28 Dec)
+const flSales = () => !!(window.__OB && window.__OB.user && window.__OB.user.role === 'sales');   // sales request the dispatch slots, so they get Ready but not out (JK, 28 Dec) and the Dates to chase that wait on them (JK, 31 Dec)
 const flOn = () => state.module === 'flushout' && !!state.flAn && (flSales() || (!state.xpOn && xCatOn()));   // the rest uses production readiness, so the same teams as the readiness view
 extraWiring.push(() => {
   if (!flOn()) return; const f = pf();
@@ -16569,12 +16577,14 @@ extraWiring.push(() => {
   const c1 = document.getElementById('x_fl_csv1'); if (c1) c1.addEventListener('click', () => out('flush-out-analytics.csv', [['SO', 'Customer', 'Site', 'SO date', 'Step', 'Whose move', 'Waiting for', 'Date rests on', 'Money expected', 'Overdue', 'Why this date', 'Order value (before GST)', 'Flush out amount (incl GST)']]
     .concat(D().rows.map(r => [r.h.so, r.h.customer, r.h.city, r.h.date, flLabel(r.b), FL_BLOCK.find(d => d[0] === r.b)[2], r.why, FL_TRUST.find(d => d[0] === r.trust)[1], r.x.date || '', r.x.overdue ? 'Yes' : '', r.x.basis, Math.round(r.h.value), Math.round(r.amt)]))));
   document.querySelectorAll('[data-fl-team]').forEach(b => b.addEventListener('click', () => { f.chTeam = b.dataset.flTeam; f.limC = 10; renderAll(); }));
-  document.querySelectorAll('[data-fl-chase]').forEach(r => r.addEventListener('click', () => { const [so, fac] = r.dataset.flChase.split('|');   // factory dates: Order Deadlines; client dates and PO requests: PO Progress Tracker
-    if ((fac === '1' || state.role === 'production') && canViewSection('deadlines', state.role)){ state.xDlF = null; state.xDlSearch = so; state.deadlinesExpanded.add(so); state.xDlPo = state.xDlPo || new Set(); confirmedLines(so).filter(factoryLine).forEach(o => state.xDlPo.add(so + '|' + o.po)); goTo('deadlines'); }
+  const rp = document.getElementById('x_fl_rep'); if (rp) rp.addEventListener('change', () => { f.chRep = rp.value; f.limC = 10; renderAll(); });
+  document.querySelectorAll('[data-fl-chase]').forEach(r => r.addEventListener('click', () => { const [so, to] = r.dataset.flChase.split('|');
+    if ((to === 'deadlines' || state.role === 'production') && canViewSection('deadlines', state.role)){ state.xDlF = null; state.xDlSearch = so; state.deadlinesExpanded.add(so); state.xDlPo = state.xDlPo || new Set(); confirmedLines(so).filter(factoryLine).forEach(o => state.xDlPo.add(so + '|' + o.po)); goTo('deadlines'); }
+    else if (to === 'slots' && state.role === 'sales' && canViewSection('slots', state.role)){ state.lastMileTab = 'dispatch'; if (lmForm('dispatch').so !== so){ state.xLm2.dispatch = null; const g = lmForm('dispatch'); g.so = so; lmPrefill(g, false); } goTo('slots'); }
     else { state.xPoSearch = so; state.xPoFilter = 'all'; state.soExpanded.add(so); goTo('confirmations'); } renderAll(); window.scrollTo(0, 0); }));
-  const c2 = document.getElementById('x_fl_csv2'); if (c2) c2.addEventListener('click', () => { const t = f.chTeam || '';
-    out('dates-to-chase.csv', [['SO', 'Customer', 'Site', 'SO date', 'Team', 'What to do', 'PO', 'PO date', 'SKU', 'Article', 'Client date', 'App sends reminders', 'Flush out amount of the whole SO (incl GST)']]
-      .concat(flChase(D().rows).flatMap(r => r.miss.filter(x => !t || x.team === t).map(x => { const o = x.o || {}, line = !!(o.po && x.o); return [r.h.so, r.h.customer, r.h.city, r.h.date, x.team, x.what, o.po || '', line ? poDateOf(o) || '' : '', o.sku || '', o.article || '', o.committedDeadline || '', line && factoryLine(o) ? (dlInScope(o) ? 'Yes' : 'No') : '', Math.round(r.amt)]; })))); });
+  const c2 = document.getElementById('x_fl_csv2'); if (c2) c2.addEventListener('click', () => { const t = flSales() ? 'Sales' : f.chTeam || '';
+    out('dates-to-chase.csv', [['SO', 'Customer', 'Site', 'Sales rep', 'SO date', 'Team', 'What to do', 'PO', 'PO date', 'SKU', 'Article', 'Client date', 'App sends reminders', 'Flush out amount of the whole SO (incl GST)']]
+      .concat(flChaseRows(D().rows, flSales()).flatMap(r => r.miss.filter(x => !t || x.team === t).map(x => { const o = x.o || {}, line = !!(o.po && x.o); return [r.h.so, r.h.customer, r.h.city, r.h.rep || '', r.h.date, x.team, x.what, o.po || '', line ? poDateOf(o) || '' : '', o.sku || '', o.article || '', o.committedDeadline || '', line && factoryLine(o) ? (dlInScope(o) ? 'Yes' : 'No') : '', Math.round(r.amt)]; })))); });
   const c3 = document.getElementById('x_fl_csv3'); if (c3) c3.addEventListener('click', () => out('ready-but-not-out.csv', [['SO', 'Customer', 'Site', 'Status', 'Items to go', 'Days since last packed', 'Packed, QC report not ticked', 'Order value (before GST)', 'Flush out amount (incl GST)']]
     .concat(D().ready.map(r => [r.h.so, r.h.customer, r.h.city, FL_READY[r.st][1], r.arts.length, r.packedDays == null ? '' : r.packedDays, r.arts.filter(a => a.qc).map(a => a.name).join(', '), Math.round(r.h.value), Math.round(r.amt)]))));
 });
@@ -16582,7 +16592,7 @@ extraWiring.push(() => {
 
 const _rppProj = window.__flushOut.render;
 window.__flushOut.render = function(){
-  if (flSales()) return `<div class="subtabs" style="margin-bottom:14px;"><button data-xp-tab="0" aria-pressed="${!state.flAn}">Orders</button><button data-xp-tab="an" aria-pressed="${!!state.flAn}">Ready but not out</button></div>` + _rppProj.apply(this, arguments);
+  if (flSales()) return `<div class="subtabs" style="margin-bottom:14px;"><button data-xp-tab="0" aria-pressed="${!state.flAn}">Orders</button><button data-xp-tab="ch" aria-pressed="${!!state.flAn && !!state.flCh}">Dates to chase</button><button data-xp-tab="an" aria-pressed="${!!state.flAn && !state.flCh}">Ready but not out</button></div>` + _rppProj.apply(this, arguments);
   if (!xCatOn()) return _rppProj.apply(this, arguments);
   const on = !!state.xpOn;
   const tabs = `<div class="subtabs" style="margin-bottom:14px;"><button data-xp-tab="0" aria-pressed="${!on && !state.flAn}">Orders</button><button data-xp-tab="an" aria-pressed="${!on && !!state.flAn}">Analytics</button><button data-xp-tab="1" aria-pressed="${on}">Projection Analysis <span class="cell-sub">(admin preview)</span></button></div>`;
@@ -16590,7 +16600,7 @@ window.__flushOut.render = function(){
 };
 extraWiring.push(() => {
   if (!(xCatOn() || flSales()) || state.module !== 'flushout') return;
-  document.querySelectorAll('[data-xp-tab]').forEach(b => b.addEventListener('click', () => { state.xpOn = b.dataset.xpTab === '1'; state.flAn = b.dataset.xpTab === 'an'; renderAll(); }));
+  document.querySelectorAll('[data-xp-tab]').forEach(b => b.addEventListener('click', () => { state.xpOn = b.dataset.xpTab === '1'; state.flAn = ['an', 'ch'].includes(b.dataset.xpTab); state.flCh = b.dataset.xpTab === 'ch'; renderAll(); }));
   document.querySelectorAll('[data-xp-mode]').forEach(b => b.addEventListener('click', () => { state.xpMode = b.dataset.xpMode; state.xpBucket = ''; renderAll(); }));
   document.querySelectorAll('[data-xp-bucket]').forEach(b => b.addEventListener('click', () => { state.xpBucket = state.xpBucket === b.dataset.xpBucket ? '' : b.dataset.xpBucket; state.xpLimit = 50; renderAll(); }));
   document.querySelectorAll('[data-xp-kind]').forEach(b => b.addEventListener('click', () => { state.xpKind = b.dataset.xpKind; state.xpLimit = 50; renderAll(); }));
